@@ -51,8 +51,9 @@ CREATE TABLE IF NOT EXISTS rides (
   cancelled_at TIMESTAMP NULL DEFAULT NULL,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  KEY idx_rides_passenger_id (passenger_id),
+  KEY idx_rides_passenger_requested_at (passenger_id, requested_at DESC),
   KEY idx_rides_driver_status (driver_id, status),
+  KEY idx_rides_status_requested_at (status, requested_at),
   CONSTRAINT fk_rides_passenger
     FOREIGN KEY (passenger_id) REFERENCES users (id)
     ON UPDATE CASCADE

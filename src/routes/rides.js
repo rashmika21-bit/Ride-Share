@@ -9,6 +9,8 @@ const router = express.Router();
 // the booking flow. This project does not use live distance or map services.
 const BASE_FARE = 50;
 const FARE_PER_KILOMETRE = 12.5;
+const MAX_DISTANCE_KM = 999999.99;
+const MAX_FARE = 99999999.99;
 
 router.get('/available', authorize('driver'), async (request, response, next) => {
   try {
@@ -579,7 +581,7 @@ router.post('/', authorize('passenger'), async (request, response, next) => {
       pickup_location: pickupLocation,
       dropoff_location: dropoffLocation,
       estimated_distance_km: estimatedDistance
-    } = request.body;
+    } = request.body || {};
 
     if (
       typeof pickupLocation !== 'string' ||
@@ -610,17 +612,41 @@ router.post('/', authorize('passenger'), async (request, response, next) => {
     if (
       typeof estimatedDistance !== 'number' ||
       !Number.isFinite(estimatedDistance) ||
-      estimatedDistance <= 0
+      estimatedDistance <= 0 ||
+      estimatedDistance > MAX_DISTANCE_KM
     ) {
       return response.status(400).json({
         success: false,
-        message: 'Estimated distance must be a finite number greater than zero'
+        message:
+          'Estimated distance must be a finite number greater than zero and no more than 999999.99 km'
+      });
+    }
+
+    const distanceInHundredths = Math.round(estimatedDistance * 100);
+    if (
+      !Number.isSafeInteger(distanceInHundredths) ||
+      Math.abs(estimatedDistance - distanceInHundredths / 100) >
+        Number.EPSILON
+    ) {
+      return response.status(400).json({
+        success: false,
+        message: 'Estimated distance must have no more than 2 decimal places'
       });
     }
 
     const fare = Number(
       (BASE_FARE + estimatedDistance * FARE_PER_KILOMETRE).toFixed(2)
     );
+    if (
+      !Number.isFinite(fare) ||
+      fare < 0 ||
+      fare > MAX_FARE
+    ) {
+      return response.status(400).json({
+        success: false,
+        message: 'Calculated fare exceeds the supported database range'
+      });
+    }
     const passengerId = request.user.userId;
     const pool = getPool();
     const [result] = await pool.execute(

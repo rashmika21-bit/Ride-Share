@@ -1417,11 +1417,23 @@ describe('POST /api/rides', () => {
   });
 
   test.each([
-    [{ pickup_location: '', dropoff_location: 'Library', estimated_distance_km: 2 }],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'x'.repeat(256), estimated_distance_km: 2 }],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: 0 }],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: '2' }],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: Infinity }]
+    [{ pickup_location: '', dropoff_location: 'Library', estimated_distance_km: 2 }, 'empty pickup location'],
+    [{ pickup_location: '   ', dropoff_location: 'Library', estimated_distance_km: 2 }, 'whitespace pickup location'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: '', estimated_distance_km: 2 }, 'empty drop-off location'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: '   ', estimated_distance_km: 2 }, 'whitespace drop-off location'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: -2 }, 'negative distance'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: 0 }, 'zero distance'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: '2' }, 'non-numeric distance'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: 'far' }, 'text distance'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: null }, 'null distance'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: Infinity }, 'infinite distance'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: 1000000 }, 'extremely large distance'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: 10.123 }, 'more than two distance decimals'],
+    [{ dropoff_location: 'Library', estimated_distance_km: 2 }, 'missing pickup location'],
+    [{ pickup_location: 'Campus Gate', estimated_distance_km: 2 }, 'missing drop-off location'],
+    [{ pickup_location: 123, dropoff_location: 'Library', estimated_distance_km: 2 }, 'non-string pickup location'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: 123, estimated_distance_km: 2 }, 'non-string drop-off location'],
+    [{ pickup_location: 'Campus Gate', dropoff_location: 'x'.repeat(256), estimated_distance_km: 2 }, 'drop-off location over 255 characters']
   ])('rejects invalid booking input: %j', async (booking) => {
     const response = await request(app)
       .post('/api/rides')

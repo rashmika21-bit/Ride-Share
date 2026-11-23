@@ -4,6 +4,8 @@ let accessToken;
 let loggedInUser;
 
 const pageMessage = document.querySelector('#page-message');
+const heroSection = document.querySelector('#hero-section');
+const accessSection = document.querySelector('#access-section');
 const healthButton = document.querySelector('#health-button');
 const healthIndicator = document.querySelector('#health-indicator');
 const healthMessage = document.querySelector('#health-message');
@@ -81,10 +83,7 @@ async function readResponse(response) {
 function clearSession() {
   accessToken = undefined;
   loggedInUser = undefined;
-  sessionControls.classList.remove('d-flex');
-  sessionControls.classList.add('d-none');
-  passengerDashboard.classList.add('d-none');
-  driverDashboard.classList.add('d-none');
+  setInterfaceState(null);
   sessionUser.textContent = '';
   ridesList.replaceChildren();
   ridesEmpty.classList.add('d-none');
@@ -95,6 +94,19 @@ function clearSession() {
   assignedRidesList.replaceChildren();
   assignedRidesEmpty.classList.add('d-none');
   assignedRidesLoading.classList.add('d-none');
+}
+
+function setInterfaceState(user) {
+  const isAuthenticated = Boolean(user);
+  const role = isAuthenticated ? user.role : null;
+
+  heroSection.classList.toggle('d-none', isAuthenticated);
+  accessSection.classList.toggle('d-none', isAuthenticated);
+  passengerDashboard.classList.toggle('d-none', role !== 'passenger');
+  driverDashboard.classList.toggle('d-none', role !== 'driver');
+
+  sessionControls.classList.toggle('d-none', !isAuthenticated);
+  sessionControls.classList.toggle('d-flex', isAuthenticated);
 }
 
 function handleProtectedError(error) {
@@ -466,22 +478,19 @@ async function handleLogin(event) {
 
     accessToken = body.token;
     loggedInUser = body.user;
+    setInterfaceState(body.user);
     showFormResult(
       'login-result',
       `Welcome, ${body.user.name}. You are signed in as ${body.user.role}.`
     );
 
     sessionUser.textContent = body.user.name;
-    sessionControls.classList.remove('d-none');
-    sessionControls.classList.add('d-flex');
     loginForm.reset();
 
     if (body.user.role === 'passenger') {
-      passengerDashboard.classList.remove('d-none');
       setPageMessage('Login successful. Your passenger dashboard is ready.', 'success');
       await loadRides();
     } else if (body.user.role === 'driver') {
-      driverDashboard.classList.remove('d-none');
       setPageMessage('Login successful. Your driver dashboard is ready.', 'success');
       await Promise.all([loadAvailableRides(), loadAssignedRides()]);
     } else {

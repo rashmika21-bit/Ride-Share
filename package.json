@@ -7,7 +7,8 @@
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
     "lint": "eslint .",
-    "test": "jest --runInBand"
+    "test": "jest --runInBand --testPathIgnorePatterns=rides.concurrency.test.js",
+    "test:integration": "jest --runInBand tests/rides.concurrency.test.js"
   },
   "keywords": [
     "nodejs",
