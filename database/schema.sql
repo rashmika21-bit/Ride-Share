@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS rides (
   driver_id INT UNSIGNED NULL,
   pickup_location VARCHAR(255) NOT NULL,
   dropoff_location VARCHAR(255) NOT NULL,
+  pickup_latitude DECIMAL(10,7) NULL,
+  pickup_longitude DECIMAL(10,7) NULL,
+  destination_latitude DECIMAL(10,7) NULL,
+  destination_longitude DECIMAL(10,7) NULL,
   estimated_distance_km DECIMAL(8, 2) NOT NULL,
   fare DECIMAL(10, 2) NOT NULL,
   status ENUM('requested', 'accepted', 'in_progress', 'completed', 'cancelled')

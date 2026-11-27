@@ -16,6 +16,15 @@ const sessionUser = document.querySelector('#session-user');
 const logoutButton = document.querySelector('#logout-button');
 const passengerDashboard = document.querySelector('#passenger-dashboard');
 const driverDashboard = document.querySelector('#driver-dashboard');
+const rideMapContainer = document.querySelector('#ride-map');
+const pickupLocationInput = document.querySelector('#pickup-location');
+const pickupSuggestions = document.querySelector('#pickup-suggestions');
+const destinationLocationInput = document.querySelector('#dropoff-location');
+const destinationSuggestions = document.querySelector('#destination-suggestions');
+const estimatedDistanceInput = document.querySelector('#estimated-distance');
+const pickupCoordinates = document.querySelector('#pickup-coordinates');
+const destinationCoordinates = document.querySelector('#destination-coordinates');
+const locationSelectionHint = document.querySelector('#location-selection-hint');
 const dashboardMessage = document.querySelector('#dashboard-message');
 const bookingForm = document.querySelector('#booking-form');
 const refreshRidesButton = document.querySelector('#refresh-rides-button');
@@ -30,6 +39,668 @@ const availableRidesList = document.querySelector('#available-rides-list');
 const assignedRidesLoading = document.querySelector('#assigned-rides-loading');
 const assignedRidesEmpty = document.querySelector('#assigned-rides-empty');
 const assignedRidesList = document.querySelector('#assigned-rides-list');
+
+let rideMap;
+let pickupMarker;
+let destinationMarker;
+let nextLocationSelection = 'pickup';
+let pickupSearchTimer;
+let pickupSearchRequestId = 0;
+let pickupSearchController;
+let pickupSearchResults = [];
+let activePickupSuggestionIndex = -1;
+let destinationSearchTimer;
+let destinationSearchRequestId = 0;
+let destinationSearchController;
+let destinationSearchResults = [];
+let activeDestinationSuggestionIndex = -1;
+let reverseGeocodeController;
+let reverseGeocodeRequestId = 0;
+let routePolyline;
+let routeRequestController;
+let routeRequestId = 0;
+
+function formatCoordinates(latLng) {
+  return `${latLng.lat.toFixed(5)}, ${latLng.lng.toFixed(5)}`;
+}
+
+function updateLocationSelectionPanel() {
+  pickupCoordinates.textContent = pickupMarker
+    ? formatCoordinates(pickupMarker.getLatLng())
+    : 'Not selected';
+  destinationCoordinates.textContent = destinationMarker
+    ? formatCoordinates(destinationMarker.getLatLng())
+    : 'Not selected';
+
+  if (!pickupMarker) {
+    locationSelectionHint.textContent = 'Click the map to select your pickup location.';
+  } else if (!destinationMarker) {
+    locationSelectionHint.textContent = 'Click the map to select your destination.';
+  } else {
+    locationSelectionHint.textContent =
+      `Next click will update the ${nextLocationSelection === 'pickup' ? 'pickup' : 'destination'} location.`;
+  }
+}
+
+function clearPickupSuggestions() {
+  pickupSearchResults = [];
+  activePickupSuggestionIndex = -1;
+  pickupSuggestions.replaceChildren();
+  pickupSuggestions.classList.add('d-none');
+  pickupLocationInput.setAttribute('aria-expanded', 'false');
+  pickupLocationInput.removeAttribute('aria-activedescendant');
+}
+
+function invalidatePickupSearch() {
+  window.clearTimeout(pickupSearchTimer);
+  pickupSearchRequestId += 1;
+  if (pickupSearchController) {
+    pickupSearchController.abort();
+    pickupSearchController = undefined;
+  }
+}
+
+function setPickupSuggestionsMessage(message) {
+  clearPickupSuggestions();
+  const messageElement = document.createElement('div');
+  messageElement.className = 'pickup-suggestion-message';
+  messageElement.textContent = message;
+  pickupSuggestions.append(messageElement);
+  pickupSuggestions.classList.remove('d-none');
+  pickupLocationInput.setAttribute('aria-expanded', 'true');
+}
+
+function formatPhotonAddress(properties) {
+  const addressParts = [
+    properties.name,
+    properties.housenumber,
+    properties.street,
+    properties.district,
+    properties.city,
+    properties.state,
+    properties.country
+  ].filter((part) => typeof part === 'string' && part.trim());
+
+  return [...new Set(addressParts)].join(', ');
+}
+
+function invalidateReverseGeocode() {
+  reverseGeocodeRequestId += 1;
+  if (reverseGeocodeController) {
+    reverseGeocodeController.abort();
+    reverseGeocodeController = undefined;
+  }
+}
+
+async function reverseGeocodeMapLocation(latLng, target) {
+  invalidateReverseGeocode();
+  const requestId = reverseGeocodeRequestId;
+  const controller = new AbortController();
+  reverseGeocodeController = controller;
+
+  const targetInput =
+    target === 'pickup' ? pickupLocationInput : destinationLocationInput;
+  targetInput.value = '';
+
+  try {
+    const url = new URL('https://photon.komoot.io/reverse');
+    url.searchParams.set('lat', String(latLng.lat));
+    url.searchParams.set('lon', String(latLng.lng));
+    url.searchParams.set('limit', '1');
+
+    const response = await fetch(url.toString(), { signal: controller.signal });
+    if (!response.ok) {
+      throw new Error('Photon reverse geocoding failed.');
+    }
+
+    const body = await response.json();
+    if (controller.signal.aborted || requestId !== reverseGeocodeRequestId) {
+      return;
+    }
+
+    const feature = Array.isArray(body.features) ? body.features[0] : undefined;
+    if (!feature) {
+      return;
+    }
+
+    const readableAddress = formatPhotonAddress(feature.properties || {});
+    if (readableAddress) {
+      targetInput.value = readableAddress;
+    }
+  } catch (error) {
+    if (error.name === 'AbortError' || requestId !== reverseGeocodeRequestId) {
+      return;
+    }
+  } finally {
+    if (requestId === reverseGeocodeRequestId) {
+      reverseGeocodeController = undefined;
+    }
+  }
+}
+
+function invalidateRouteRequest() {
+  routeRequestId += 1;
+  if (routeRequestController) {
+    routeRequestController.abort();
+    routeRequestController = undefined;
+  }
+  if (routePolyline && rideMap) {
+    rideMap.removeLayer(routePolyline);
+  }
+  routePolyline = undefined;
+  if (estimatedDistanceInput) {
+    estimatedDistanceInput.value = '';
+  }
+}
+
+function handleRouteFailure() {
+  invalidateRouteRequest();
+  setPageMessage(
+    'Unable to calculate the road distance. Please adjust your pickup and destination.',
+    'warning'
+  );
+}
+
+async function calculateRoadRoute() {
+  if (!pickupMarker || !destinationMarker || !rideMap) {
+    invalidateRouteRequest();
+    return;
+  }
+
+  invalidateRouteRequest();
+  const requestId = routeRequestId;
+  const controller = new AbortController();
+  routeRequestController = controller;
+  const pickupLatLng = pickupMarker.getLatLng();
+  const destinationLatLng = destinationMarker.getLatLng();
+
+  try {
+    const url =
+      `https://router.project-osrm.org/route/v1/driving/` +
+      `${pickupLatLng.lng},${pickupLatLng.lat};` +
+      `${destinationLatLng.lng},${destinationLatLng.lat}` +
+      `?overview=full&geometries=geojson`;
+
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) {
+      throw new Error('OSRM route request failed.');
+    }
+
+    const body = await response.json();
+    if (controller.signal.aborted || requestId !== routeRequestId) {
+      return;
+    }
+
+    if (
+      body.code !== 'Ok' ||
+      !Array.isArray(body.routes) ||
+      body.routes.length === 0
+    ) {
+      handleRouteFailure();
+      return;
+    }
+
+    const route = body.routes[0];
+    const coordinates = route?.geometry?.coordinates;
+    if (
+      !Array.isArray(coordinates) ||
+      coordinates.length < 2 ||
+      !Number.isFinite(route.distance)
+    ) {
+      handleRouteFailure();
+      return;
+    }
+
+    const latLngCoordinates = coordinates.map((coordinate) => {
+      if (
+        !Array.isArray(coordinate) ||
+        coordinate.length < 2 ||
+        !Number.isFinite(coordinate[0]) ||
+        !Number.isFinite(coordinate[1])
+      ) {
+        return null;
+      }
+      return [coordinate[1], coordinate[0]];
+    }).filter(Boolean);
+
+    if (latLngCoordinates.length < 2) {
+      handleRouteFailure();
+      return;
+    }
+
+    routePolyline = window.L.polyline(latLngCoordinates, {
+      color: '#2563eb',
+      weight: 5,
+      opacity: 0.85
+    }).addTo(rideMap);
+
+    const distanceKm = Number((route.distance / 1000).toFixed(2));
+    if (!Number.isFinite(distanceKm) || distanceKm <= 0) {
+      handleRouteFailure();
+      return;
+    }
+
+    estimatedDistanceInput.value = distanceKm.toFixed(2);
+  } catch (error) {
+    if (
+      error.name === 'AbortError' ||
+      controller.signal.aborted ||
+      requestId !== routeRequestId
+    ) {
+      return;
+    }
+    handleRouteFailure();
+  } finally {
+    if (requestId === routeRequestId) {
+      routeRequestController = undefined;
+    }
+  }
+}
+
+function setActivePickupSuggestion(index) {
+  if (pickupSearchResults.length === 0) {
+    return;
+  }
+
+  activePickupSuggestionIndex =
+    (index + pickupSearchResults.length) % pickupSearchResults.length;
+
+  const options = pickupSuggestions.querySelectorAll('[role="option"]');
+  options.forEach((option, optionIndex) => {
+    const isActive = optionIndex === activePickupSuggestionIndex;
+    option.classList.toggle('active', isActive);
+    option.setAttribute('aria-selected', isActive ? 'true' : 'false');
+  });
+
+  const activeOptionId = `pickup-suggestion-${activePickupSuggestionIndex}`;
+  pickupLocationInput.setAttribute('aria-activedescendant', activeOptionId);
+  options[activePickupSuggestionIndex]?.scrollIntoView({ block: 'nearest' });
+}
+
+function placePickupLocation(feature) {
+  invalidateReverseGeocode();
+  const coordinates = feature?.geometry?.coordinates;
+  if (
+    !Array.isArray(coordinates) ||
+    coordinates.length < 2 ||
+    !Number.isFinite(coordinates[0]) ||
+    !Number.isFinite(coordinates[1])
+  ) {
+    return;
+  }
+
+  const latLng = window.L.latLng(coordinates[1], coordinates[0]);
+  if (!pickupMarker) {
+    pickupMarker = window.L.circleMarker(latLng, {
+      radius: 9,
+      color: '#ffffff',
+      weight: 2,
+      fillColor: '#22c55e',
+      fillOpacity: 1
+    }).addTo(rideMap);
+  } else {
+    pickupMarker.setLatLng(latLng);
+  }
+
+  if (!destinationMarker) {
+    nextLocationSelection = 'destination';
+  }
+
+  const readableAddress = formatPhotonAddress(feature.properties || {});
+  pickupLocationInput.value = readableAddress || pickupLocationInput.value;
+  updateLocationSelectionPanel();
+  rideMap.setView(latLng, Math.max(rideMap.getZoom(), 14));
+  clearPickupSuggestions();
+  calculateRoadRoute();
+}
+
+function selectPickupSuggestion(index) {
+  const feature = pickupSearchResults[index];
+  if (feature) {
+    placePickupLocation(feature);
+  }
+}
+
+function renderPickupSuggestions(features) {
+  clearPickupSuggestions();
+  pickupSearchResults = features.slice(0, 5);
+
+  if (pickupSearchResults.length === 0) {
+    setPickupSuggestionsMessage('No pickup locations found.');
+    return;
+  }
+
+  pickupSearchResults.forEach((feature, index) => {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.id = `pickup-suggestion-${index}`;
+    option.className = 'pickup-suggestion';
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', 'false');
+
+    const label = formatPhotonAddress(feature.properties || {});
+    option.textContent = label || 'Unnamed location';
+    option.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+    });
+    option.addEventListener('click', () => selectPickupSuggestion(index));
+    pickupSuggestions.append(option);
+  });
+
+  pickupSuggestions.classList.remove('d-none');
+  pickupLocationInput.setAttribute('aria-expanded', 'true');
+}
+
+async function searchPickupLocations(query) {
+  invalidatePickupSearch();
+  const requestId = pickupSearchRequestId;
+  const controller = new AbortController();
+  pickupSearchController = controller;
+
+  setPickupSuggestionsMessage('Searching...');
+
+  try {
+    const url = new URL('https://photon.komoot.io/api/');
+    url.searchParams.set('q', query);
+
+    const response = await fetch(url.toString(), { signal: controller.signal });
+    if (!response.ok) {
+      throw new Error('Photon request failed.');
+    }
+
+    const body = await response.json();
+    if (requestId !== pickupSearchRequestId) {
+      return;
+    }
+
+    const features = Array.isArray(body.features) ? body.features : [];
+    renderPickupSuggestions(features);
+  } catch (error) {
+    if (error.name === 'AbortError' || requestId !== pickupSearchRequestId) {
+      return;
+    }
+    setPickupSuggestionsMessage('Unable to search pickup locations.');
+  } finally {
+    if (requestId === pickupSearchRequestId) {
+      pickupSearchController = undefined;
+    }
+  }
+}
+
+function handlePickupLocationInput() {
+  invalidateReverseGeocode();
+  invalidatePickupSearch();
+  const query = pickupLocationInput.value.trim();
+
+  if (query.length < 3) {
+    clearPickupSuggestions();
+    return;
+  }
+
+  pickupSearchTimer = window.setTimeout(() => {
+    searchPickupLocations(query);
+  }, 300);
+}
+
+function clearDestinationSuggestions() {
+  destinationSearchResults = [];
+  activeDestinationSuggestionIndex = -1;
+  destinationSuggestions.replaceChildren();
+  destinationSuggestions.classList.add('d-none');
+  destinationLocationInput.setAttribute('aria-expanded', 'false');
+  destinationLocationInput.removeAttribute('aria-activedescendant');
+}
+
+function invalidateDestinationSearch() {
+  window.clearTimeout(destinationSearchTimer);
+  destinationSearchRequestId += 1;
+  if (destinationSearchController) {
+    destinationSearchController.abort();
+    destinationSearchController = undefined;
+  }
+}
+
+function setDestinationSuggestionsMessage(message) {
+  clearDestinationSuggestions();
+  const messageElement = document.createElement('div');
+  messageElement.className = 'destination-suggestion-message';
+  messageElement.textContent = message;
+  destinationSuggestions.append(messageElement);
+  destinationSuggestions.classList.remove('d-none');
+  destinationLocationInput.setAttribute('aria-expanded', 'true');
+}
+
+function setActiveDestinationSuggestion(index) {
+  if (destinationSearchResults.length === 0) {
+    return;
+  }
+
+  activeDestinationSuggestionIndex =
+    (index + destinationSearchResults.length) % destinationSearchResults.length;
+
+  const options = destinationSuggestions.querySelectorAll('[role="option"]');
+  options.forEach((option, optionIndex) => {
+    const isActive = optionIndex === activeDestinationSuggestionIndex;
+    option.classList.toggle('active', isActive);
+    option.setAttribute('aria-selected', isActive ? 'true' : 'false');
+  });
+
+  const activeOptionId = `destination-suggestion-${activeDestinationSuggestionIndex}`;
+  destinationLocationInput.setAttribute('aria-activedescendant', activeOptionId);
+  options[activeDestinationSuggestionIndex]?.scrollIntoView({ block: 'nearest' });
+}
+
+function placeDestinationLocation(feature) {
+  invalidateReverseGeocode();
+  const coordinates = feature?.geometry?.coordinates;
+  if (
+    !Array.isArray(coordinates) ||
+    coordinates.length < 2 ||
+    !Number.isFinite(coordinates[0]) ||
+    !Number.isFinite(coordinates[1])
+  ) {
+    return;
+  }
+
+  const latLng = window.L.latLng(coordinates[1], coordinates[0]);
+  if (!destinationMarker) {
+    destinationMarker = window.L.circleMarker(latLng, {
+      radius: 9,
+      color: '#ffffff',
+      weight: 2,
+      fillColor: '#2563eb',
+      fillOpacity: 1
+    }).addTo(rideMap);
+  } else {
+    destinationMarker.setLatLng(latLng);
+  }
+
+  nextLocationSelection = 'pickup';
+  const readableAddress = formatPhotonAddress(feature.properties || {});
+  destinationLocationInput.value =
+    readableAddress || destinationLocationInput.value;
+  updateLocationSelectionPanel();
+  rideMap.setView(latLng, Math.max(rideMap.getZoom(), 14));
+  clearDestinationSuggestions();
+  calculateRoadRoute();
+}
+
+function selectDestinationSuggestion(index) {
+  const feature = destinationSearchResults[index];
+  if (feature) {
+    placeDestinationLocation(feature);
+  }
+}
+
+function renderDestinationSuggestions(features) {
+  clearDestinationSuggestions();
+  destinationSearchResults = features.slice(0, 5);
+
+  if (destinationSearchResults.length === 0) {
+    setDestinationSuggestionsMessage('No destination locations found.');
+    return;
+  }
+
+  destinationSearchResults.forEach((feature, index) => {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.id = `destination-suggestion-${index}`;
+    option.className = 'destination-suggestion';
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', 'false');
+
+    const label = formatPhotonAddress(feature.properties || {});
+    option.textContent = label || 'Unnamed location';
+    option.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+    });
+    option.addEventListener('click', () => selectDestinationSuggestion(index));
+    destinationSuggestions.append(option);
+  });
+
+  destinationSuggestions.classList.remove('d-none');
+  destinationLocationInput.setAttribute('aria-expanded', 'true');
+}
+
+async function searchDestinationLocations(query) {
+  invalidateDestinationSearch();
+  const requestId = destinationSearchRequestId;
+  const controller = new AbortController();
+  destinationSearchController = controller;
+
+  setDestinationSuggestionsMessage('Searching...');
+
+  try {
+    const url = new URL('https://photon.komoot.io/api/');
+    url.searchParams.set('q', query);
+
+    const response = await fetch(url.toString(), { signal: controller.signal });
+    if (!response.ok) {
+      throw new Error('Photon request failed.');
+    }
+
+    const body = await response.json();
+    if (requestId !== destinationSearchRequestId) {
+      return;
+    }
+
+    const features = Array.isArray(body.features) ? body.features : [];
+    renderDestinationSuggestions(features);
+  } catch (error) {
+    if (error.name === 'AbortError' || requestId !== destinationSearchRequestId) {
+      return;
+    }
+    setDestinationSuggestionsMessage('Unable to search destination locations.');
+  } finally {
+    if (requestId === destinationSearchRequestId) {
+      destinationSearchController = undefined;
+    }
+  }
+}
+
+function handleDestinationLocationInput() {
+  invalidateReverseGeocode();
+  invalidateDestinationSearch();
+  const query = destinationLocationInput.value.trim();
+
+  if (query.length < 3) {
+    clearDestinationSuggestions();
+    return;
+  }
+
+  destinationSearchTimer = window.setTimeout(() => {
+    searchDestinationLocations(query);
+  }, 300);
+}
+
+function resetLocationSelection() {
+  invalidatePickupSearch();
+  clearPickupSuggestions();
+  invalidateDestinationSearch();
+  clearDestinationSuggestions();
+  invalidateReverseGeocode();
+  invalidateRouteRequest();
+  if (rideMap) {
+    if (pickupMarker) {
+      rideMap.removeLayer(pickupMarker);
+    }
+    if (destinationMarker) {
+      rideMap.removeLayer(destinationMarker);
+    }
+  }
+
+  pickupMarker = undefined;
+  destinationMarker = undefined;
+  nextLocationSelection = 'pickup';
+  updateLocationSelectionPanel();
+}
+
+function initializePassengerMap() {
+  if (
+    typeof window.L === 'undefined' ||
+    !rideMapContainer ||
+    passengerDashboard.classList.contains('d-none')
+  ) {
+    return;
+  }
+
+  if (!rideMap) {
+    rideMap = window.L.map(rideMapContainer, {
+      dragging: true,
+      zoomControl: true,
+      scrollWheelZoom: true,
+      doubleClickZoom: true,
+      boxZoom: true,
+      keyboard: true
+    }).setView([20.5937, 78.9629], 5);
+
+    window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(rideMap);
+
+    rideMap.on('click', (event) => {
+      let selectedTarget;
+      if (!pickupMarker) {
+        pickupMarker = window.L.circleMarker(event.latlng, {
+          radius: 9,
+          color: '#ffffff',
+          weight: 2,
+          fillColor: '#22c55e',
+          fillOpacity: 1
+        }).addTo(rideMap);
+        nextLocationSelection = 'destination';
+        selectedTarget = 'pickup';
+      } else if (!destinationMarker) {
+        destinationMarker = window.L.circleMarker(event.latlng, {
+          radius: 9,
+          color: '#ffffff',
+          weight: 2,
+          fillColor: '#2563eb',
+          fillOpacity: 1
+        }).addTo(rideMap);
+        nextLocationSelection = 'pickup';
+        selectedTarget = 'destination';
+      } else if (nextLocationSelection === 'pickup') {
+        pickupMarker.setLatLng(event.latlng);
+        nextLocationSelection = 'destination';
+        selectedTarget = 'pickup';
+      } else {
+        destinationMarker.setLatLng(event.latlng);
+        nextLocationSelection = 'pickup';
+        selectedTarget = 'destination';
+      }
+
+      updateLocationSelectionPanel();
+      reverseGeocodeMapLocation(event.latlng, selectedTarget);
+      calculateRoadRoute();
+    });
+  }
+
+  window.requestAnimationFrame(() => {
+    rideMap.invalidateSize();
+  });
+}
 
 function setPageMessage(message, type = 'info') {
   pageMessage.textContent = message;
@@ -83,6 +754,7 @@ async function readResponse(response) {
 function clearSession() {
   accessToken = undefined;
   loggedInUser = undefined;
+  resetLocationSelection();
   setInterfaceState(null);
   sessionUser.textContent = '';
   ridesList.replaceChildren();
@@ -107,6 +779,10 @@ function setInterfaceState(user) {
 
   sessionControls.classList.toggle('d-none', !isAuthenticated);
   sessionControls.classList.toggle('d-flex', isAuthenticated);
+
+  if (role === 'passenger') {
+    initializePassengerMap();
+  }
 }
 
 function handleProtectedError(error) {
@@ -552,12 +1228,77 @@ refreshRidesButton.addEventListener('click', loadRides);
 refreshAvailableButton.addEventListener('click', () => {
   Promise.all([loadAvailableRides(), loadAssignedRides()]);
 });
+pickupLocationInput.addEventListener('input', handlePickupLocationInput);
+pickupLocationInput.addEventListener('blur', (event) => {
+  if (!pickupSuggestions.contains(event.relatedTarget)) {
+    clearPickupSuggestions();
+  }
+});
+pickupLocationInput.addEventListener('keydown', (event) => {
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    setActivePickupSuggestion(
+      activePickupSuggestionIndex < 0 ? 0 : activePickupSuggestionIndex + 1
+    );
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    setActivePickupSuggestion(
+      activePickupSuggestionIndex < 0
+        ? pickupSearchResults.length - 1
+        : activePickupSuggestionIndex - 1
+    );
+  } else if (event.key === 'Enter' && activePickupSuggestionIndex >= 0) {
+    event.preventDefault();
+    selectPickupSuggestion(activePickupSuggestionIndex);
+  } else if (event.key === 'Escape') {
+    clearPickupSuggestions();
+  }
+});
+destinationLocationInput.addEventListener('input', handleDestinationLocationInput);
+destinationLocationInput.addEventListener('blur', (event) => {
+  if (!destinationSuggestions.contains(event.relatedTarget)) {
+    clearDestinationSuggestions();
+  }
+});
+destinationLocationInput.addEventListener('keydown', (event) => {
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    setActiveDestinationSuggestion(
+      activeDestinationSuggestionIndex < 0
+        ? 0
+        : activeDestinationSuggestionIndex + 1
+    );
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    setActiveDestinationSuggestion(
+      activeDestinationSuggestionIndex < 0
+        ? destinationSearchResults.length - 1
+        : activeDestinationSuggestionIndex - 1
+    );
+  } else if (event.key === 'Enter' && activeDestinationSuggestionIndex >= 0) {
+    event.preventDefault();
+    selectDestinationSuggestion(activeDestinationSuggestionIndex);
+  } else if (event.key === 'Escape') {
+    clearDestinationSuggestions();
+  }
+});
 bookingForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!bookingForm.checkValidity()) {
     bookingForm.reportValidity();
     return;
   }
+
+  if (!pickupMarker || !destinationMarker) {
+    setDashboardMessage(
+      'Select both pickup and destination locations on the map before requesting a ride.',
+      'warning'
+    );
+    return;
+  }
+
+  const pickupLatLng = pickupMarker.getLatLng();
+  const destinationLatLng = destinationMarker.getLatLng();
 
   setFormLoading(bookingForm, true);
   setDashboardMessage('Requesting your ride...', 'info');
@@ -569,6 +1310,10 @@ bookingForm.addEventListener('submit', async (event) => {
       body: JSON.stringify({
         pickup_location: formData.get('pickup_location'),
         dropoff_location: formData.get('dropoff_location'),
+        pickup_latitude: pickupLatLng.lat,
+        pickup_longitude: pickupLatLng.lng,
+        destination_latitude: destinationLatLng.lat,
+        destination_longitude: destinationLatLng.lng,
         estimated_distance_km: Number(formData.get('estimated_distance_km'))
       })
     });
@@ -577,6 +1322,7 @@ bookingForm.addEventListener('submit', async (event) => {
       'success'
     );
     bookingForm.reset();
+    resetLocationSelection();
     await loadRides();
   } catch (error) {
     if (error.status !== 401) {

@@ -6,11 +6,138 @@ const authorize = require('../middleware/authorize');
 const router = express.Router();
 
 // Demo fare settings are centralized so they can be changed without changing
-// the booking flow. This project does not use live distance or map services.
+// the booking flow.
 const BASE_FARE = 50;
 const FARE_PER_KILOMETRE = 12.5;
 const MAX_DISTANCE_KM = 999999.99;
 const MAX_FARE = 99999999.99;
+const OSRM_TIMEOUT_MS = 10000;
+
+function normalizeCoordinate(value, minimum, maximum, fieldName) {
+  if (
+    value === undefined ||
+    value === null ||
+    (typeof value !== 'number' && typeof value !== 'string') ||
+    (typeof value === 'string' && value.trim() === '')
+  ) {
+    const error = new Error(`${fieldName} is required`);
+    error.status = 400;
+    throw error;
+  }
+
+  const numericValue =
+    typeof value === 'number' ? value : Number(String(value).trim());
+
+  if (
+    !Number.isFinite(numericValue) ||
+    numericValue < minimum ||
+    numericValue > maximum
+  ) {
+    const error = new Error(`${fieldName} is invalid`);
+    error.status = 400;
+    throw error;
+  }
+
+  return Number(numericValue.toFixed(7));
+}
+
+async function getVerifiedDistanceKm(pickupLongitude, pickupLatitude, destinationLongitude, destinationLatitude) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, OSRM_TIMEOUT_MS);
+
+  try {
+    const url =
+      'https://router.project-osrm.org/route/v1/driving/' +
+      `${pickupLongitude},${pickupLatitude};` +
+      `${destinationLongitude},${destinationLatitude}` +
+      '?overview=false';
+
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) {
+      const error = new Error('OSRM upstream request failed');
+      error.status = 502;
+      throw error;
+    }
+
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      const error = new Error('OSRM returned malformed JSON');
+      error.status = 502;
+      throw error;
+    }
+
+    if (
+      body?.code === 'NoRoute' ||
+      body?.code === 'NoSegment'
+    ) {
+      const error = new Error('No road route found');
+      error.status = 422;
+      throw error;
+    }
+
+    if (body?.code !== 'Ok') {
+      const error = new Error('OSRM returned an invalid response');
+      error.status = 502;
+      throw error;
+    }
+
+    if (!Object.prototype.hasOwnProperty.call(body, 'routes')) {
+      const error = new Error('OSRM returned malformed route data');
+      error.status = 502;
+      throw error;
+    }
+
+    if (!Array.isArray(body.routes)) {
+      const error = new Error('OSRM returned malformed route data');
+      error.status = 502;
+      throw error;
+    }
+
+    if (body.routes.length === 0) {
+      const error = new Error('No road route found');
+      error.status = 422;
+      throw error;
+    }
+
+    const routeDistanceMetres = body.routes[0]?.distance;
+    if (!Number.isFinite(routeDistanceMetres) || routeDistanceMetres <= 0) {
+      const error = new Error('OSRM returned an invalid route distance');
+      error.status = 502;
+      throw error;
+    }
+
+    const verifiedDistanceKm = Number(
+      (routeDistanceMetres / 1000).toFixed(2)
+    );
+
+    if (
+      !Number.isFinite(verifiedDistanceKm) ||
+      verifiedDistanceKm <= 0 ||
+      verifiedDistanceKm > MAX_DISTANCE_KM
+    ) {
+      const error = new Error('Verified distance is outside the supported range');
+      error.status = 422;
+      throw error;
+    }
+
+    return verifiedDistanceKm;
+  } catch (error) {
+    if (timedOut || error.name === 'AbortError') {
+      const timeoutError = new Error('OSRM request timed out');
+      timeoutError.status = 504;
+      throw timeoutError;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 router.get('/available', authorize('driver'), async (request, response, next) => {
   try {
@@ -580,7 +707,10 @@ router.post('/', authorize('passenger'), async (request, response, next) => {
     const {
       pickup_location: pickupLocation,
       dropoff_location: dropoffLocation,
-      estimated_distance_km: estimatedDistance
+      pickup_latitude: pickupLatitudeValue,
+      pickup_longitude: pickupLongitudeValue,
+      destination_latitude: destinationLatitudeValue,
+      destination_longitude: destinationLongitudeValue
     } = request.body || {};
 
     if (
@@ -609,33 +739,75 @@ router.post('/', authorize('passenger'), async (request, response, next) => {
       });
     }
 
-    if (
-      typeof estimatedDistance !== 'number' ||
-      !Number.isFinite(estimatedDistance) ||
-      estimatedDistance <= 0 ||
-      estimatedDistance > MAX_DISTANCE_KM
-    ) {
-      return response.status(400).json({
-        success: false,
-        message:
-          'Estimated distance must be a finite number greater than zero and no more than 999999.99 km'
-      });
+    let pickupLatitude;
+    let pickupLongitude;
+    let destinationLatitude;
+    let destinationLongitude;
+
+    try {
+      pickupLatitude = normalizeCoordinate(
+        pickupLatitudeValue,
+        -90,
+        90,
+        'Pickup latitude'
+      );
+      pickupLongitude = normalizeCoordinate(
+        pickupLongitudeValue,
+        -180,
+        180,
+        'Pickup longitude'
+      );
+      destinationLatitude = normalizeCoordinate(
+        destinationLatitudeValue,
+        -90,
+        90,
+        'Destination latitude'
+      );
+      destinationLongitude = normalizeCoordinate(
+        destinationLongitudeValue,
+        -180,
+        180,
+        'Destination longitude'
+      );
+    } catch (error) {
+      if (error.status === 400) {
+        return response.status(400).json({
+          success: false,
+          message: error.message
+        });
+      }
+      throw error;
     }
 
-    const distanceInHundredths = Math.round(estimatedDistance * 100);
-    if (
-      !Number.isSafeInteger(distanceInHundredths) ||
-      Math.abs(estimatedDistance - distanceInHundredths / 100) >
-        Number.EPSILON
-    ) {
-      return response.status(400).json({
+    let verifiedDistanceKm;
+    try {
+      verifiedDistanceKm = await getVerifiedDistanceKm(
+        pickupLongitude,
+        pickupLatitude,
+        destinationLongitude,
+        destinationLatitude
+      );
+    } catch (error) {
+      if (error.status === 422) {
+        return response.status(422).json({
+          success: false,
+          message: 'No road route could be found'
+        });
+      }
+      if (error.status === 504) {
+        return response.status(504).json({
+          success: false,
+          message: 'Road route service timed out'
+        });
+      }
+      return response.status(502).json({
         success: false,
-        message: 'Estimated distance must have no more than 2 decimal places'
+        message: 'Road route service is unavailable'
       });
     }
 
     const fare = Number(
-      (BASE_FARE + estimatedDistance * FARE_PER_KILOMETRE).toFixed(2)
+      (BASE_FARE + verifiedDistanceKm * FARE_PER_KILOMETRE).toFixed(2)
     );
     if (
       !Number.isFinite(fare) ||
@@ -655,16 +827,24 @@ router.post('/', authorize('passenger'), async (request, response, next) => {
          driver_id,
          pickup_location,
          dropoff_location,
+         pickup_latitude,
+         pickup_longitude,
+         destination_latitude,
+         destination_longitude,
          estimated_distance_km,
          fare,
          status
        )
-       VALUES (?, NULL, ?, ?, ?, ?, 'requested')`,
+       VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'requested')`,
       [
         passengerId,
         normalizedPickupLocation,
         normalizedDropoffLocation,
-        estimatedDistance,
+        pickupLatitude,
+        pickupLongitude,
+        destinationLatitude,
+        destinationLongitude,
+        verifiedDistanceKm,
         fare
       ]
     );
@@ -676,7 +856,11 @@ router.post('/', authorize('passenger'), async (request, response, next) => {
         passenger_id: passengerId,
         pickup_location: normalizedPickupLocation,
         dropoff_location: normalizedDropoffLocation,
-        estimated_distance_km: estimatedDistance,
+        pickup_latitude: pickupLatitude,
+        pickup_longitude: pickupLongitude,
+        destination_latitude: destinationLatitude,
+        destination_longitude: destinationLongitude,
+        estimated_distance_km: verifiedDistanceKm,
         fare,
         status: 'requested'
       }

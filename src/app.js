@@ -11,7 +11,17 @@ const usersRouter = require('./routes/users');
 
 const app = express();
 
-app.use(helmet());
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      'connect-src': ["'self'", 'https://photon.komoot.io', 'https://router.project-osrm.org'],
+      'img-src': ["'self'", 'data:', 'https://*.tile.openstreetmap.org']
+    }
+  },
+  referrerPolicy: {
+    policy: 'strict-origin-when-cross-origin'
+  }
+}));
 app.use(cors());
 app.use(express.json({ limit: '10kb' }));
 app.use(express.urlencoded({ extended: false }));

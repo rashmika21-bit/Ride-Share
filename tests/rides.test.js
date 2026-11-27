@@ -1172,10 +1172,38 @@ describe('GET /api/rides', () => {
 
 describe('POST /api/rides', () => {
   let execute;
+  const originalFetch = global.fetch;
+
+  const validCoordinates = {
+    pickup_latitude: 28.61390009,
+    pickup_longitude: 77.20900009,
+    destination_latitude: 28.53551609,
+    destination_longitude: 77.39102609
+  };
+
+  function createBookingPayload(overrides = {}) {
+    return {
+      pickup_location: 'Campus Gate',
+      dropoff_location: 'Library',
+      ...validCoordinates,
+      ...overrides
+    };
+  }
+
+  function mockOsrmSuccess(distanceMetres = 10000) {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: jest.fn().mockResolvedValue({
+        code: 'Ok',
+        routes: [{ distance: distanceMetres }]
+      })
+    });
+  }
 
   beforeEach(() => {
     execute = jest.fn();
     getPool.mockReturnValue({ execute });
+    global.fetch = jest.fn();
   });
 
   describe('PATCH /api/rides/:id/cancel', () => {
@@ -1347,20 +1375,23 @@ describe('POST /api/rides', () => {
   });
 
   afterEach(() => {
+    global.fetch = originalFetch;
     jest.clearAllMocks();
   });
 
   test('creates a passenger ride with a server-calculated fare', async () => {
+    mockOsrmSuccess(10000);
     execute.mockResolvedValueOnce([{ insertId: 12 }]);
 
     const response = await request(app)
       .post('/api/rides')
       .set('Authorization', `Bearer ${createToken()}`)
-      .send({
+      .send(createBookingPayload({
         pickup_location: '  Campus Gate ',
         dropoff_location: ' Library ',
-        estimated_distance_km: 10
-      });
+        estimated_distance_km: 999,
+        fare: 1
+      }));
 
     expect(response.status).toBe(201);
     expect(response.body).toEqual({
@@ -1370,40 +1401,62 @@ describe('POST /api/rides', () => {
         passenger_id: 42,
         pickup_location: 'Campus Gate',
         dropoff_location: 'Library',
+        pickup_latitude: 28.6139001,
+        pickup_longitude: 77.2090001,
+        destination_latitude: 28.5355161,
+        destination_longitude: 77.3910261,
         estimated_distance_km: 10,
         fare: 175,
         status: 'requested'
       }
     });
+    expect(global.fetch).toHaveBeenCalledWith(
+      'https://router.project-osrm.org/route/v1/driving/77.2090001,28.6139001;77.3910261,28.5355161?overview=false',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
     expect(execute).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO rides'),
-      [42, 'Campus Gate', 'Library', 10, 175]
+      [
+        42,
+        'Campus Gate',
+        'Library',
+        28.6139001,
+        77.2090001,
+        28.5355161,
+        77.3910261,
+        10,
+        175
+      ]
     );
     expect(execute.mock.calls[0][0]).toContain(
-      "VALUES (?, NULL, ?, ?, ?, ?, 'requested')"
+      "VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'requested')"
     );
   });
 
   test('ignores client-supplied ownership, fare, and status fields', async () => {
+    mockOsrmSuccess(2000);
     execute.mockResolvedValueOnce([{ insertId: 13 }]);
 
     const response = await request(app)
       .post('/api/rides')
       .set('Authorization', `Bearer ${createToken()}`)
-      .send({
+      .send(createBookingPayload({
         passenger_id: 999,
         driver_id: 888,
         fare: 1,
         status: 'completed',
-        pickup_location: 'Campus Gate',
-        dropoff_location: 'Library',
-        estimated_distance_km: 2
-      });
+        estimated_distance_km: 999
+      }));
 
     expect(response.status).toBe(201);
     expect(response.body.data).toMatchObject({
       id: 13,
       passenger_id: 42,
+      pickup_latitude: 28.6139001,
+      pickup_longitude: 77.2090001,
+      destination_latitude: 28.5355161,
+      destination_longitude: 77.3910261,
+      estimated_distance_km: 2,
       fare: 75,
       status: 'requested'
     });
@@ -1411,29 +1464,61 @@ describe('POST /api/rides', () => {
       42,
       'Campus Gate',
       'Library',
+      28.6139001,
+      77.2090001,
+      28.5355161,
+      77.3910261,
       2,
       75
     ]);
   });
 
   test.each([
-    [{ pickup_location: '', dropoff_location: 'Library', estimated_distance_km: 2 }, 'empty pickup location'],
-    [{ pickup_location: '   ', dropoff_location: 'Library', estimated_distance_km: 2 }, 'whitespace pickup location'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: '', estimated_distance_km: 2 }, 'empty drop-off location'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: '   ', estimated_distance_km: 2 }, 'whitespace drop-off location'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: -2 }, 'negative distance'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: 0 }, 'zero distance'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: '2' }, 'non-numeric distance'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: 'far' }, 'text distance'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: null }, 'null distance'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: Infinity }, 'infinite distance'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: 1000000 }, 'extremely large distance'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'Library', estimated_distance_km: 10.123 }, 'more than two distance decimals'],
-    [{ dropoff_location: 'Library', estimated_distance_km: 2 }, 'missing pickup location'],
-    [{ pickup_location: 'Campus Gate', estimated_distance_km: 2 }, 'missing drop-off location'],
-    [{ pickup_location: 123, dropoff_location: 'Library', estimated_distance_km: 2 }, 'non-string pickup location'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 123, estimated_distance_km: 2 }, 'non-string drop-off location'],
-    [{ pickup_location: 'Campus Gate', dropoff_location: 'x'.repeat(256), estimated_distance_km: 2 }, 'drop-off location over 255 characters']
+    [createBookingPayload({ pickup_location: '' }), 'empty pickup location'],
+    [createBookingPayload({ pickup_location: '   ' }), 'whitespace pickup location'],
+    [createBookingPayload({ dropoff_location: '' }), 'empty drop-off location'],
+    [createBookingPayload({ dropoff_location: '   ' }), 'whitespace drop-off location'],
+    [createBookingPayload({ dropoff_location: 'x'.repeat(256) }), 'drop-off location over 255 characters'],
+    [createBookingPayload({ pickup_location: 123 }), 'non-string pickup location'],
+    [createBookingPayload({ dropoff_location: 123 }), 'non-string drop-off location'],
+    [{ dropoff_location: 'Library', ...validCoordinates }, 'missing pickup location'],
+    [{ pickup_location: 'Campus Gate', ...validCoordinates }, 'missing drop-off location'],
+    [createBookingPayload({ pickup_latitude: undefined }), 'missing pickup latitude'],
+    [createBookingPayload({ pickup_latitude: '' }), 'empty pickup latitude'],
+    [createBookingPayload({ pickup_latitude: 'far' }), 'non-numeric pickup latitude'],
+    [createBookingPayload({ pickup_latitude: null }), 'null pickup latitude'],
+    [createBookingPayload({ pickup_latitude: true }), 'boolean pickup latitude'],
+    [createBookingPayload({ pickup_latitude: {} }), 'object pickup latitude'],
+    [createBookingPayload({ pickup_latitude: 'Infinity' }), 'non-finite pickup latitude'],
+    [createBookingPayload({ pickup_latitude: -90.0001 }), 'pickup latitude below range'],
+    [createBookingPayload({ pickup_latitude: 90.0001 }), 'pickup latitude above range'],
+    [createBookingPayload({ pickup_longitude: undefined }), 'missing pickup longitude'],
+    [createBookingPayload({ pickup_longitude: '' }), 'empty pickup longitude'],
+    [createBookingPayload({ pickup_longitude: 'far' }), 'non-numeric pickup longitude'],
+    [createBookingPayload({ pickup_longitude: null }), 'null pickup longitude'],
+    [createBookingPayload({ pickup_longitude: false }), 'boolean pickup longitude'],
+    [createBookingPayload({ pickup_longitude: {} }), 'object pickup longitude'],
+    [createBookingPayload({ pickup_longitude: 'NaN' }), 'non-finite pickup longitude'],
+    [createBookingPayload({ pickup_longitude: -180.0001 }), 'pickup longitude below range'],
+    [createBookingPayload({ pickup_longitude: 180.0001 }), 'pickup longitude above range'],
+    [createBookingPayload({ destination_latitude: undefined }), 'missing destination latitude'],
+    [createBookingPayload({ destination_latitude: '' }), 'empty destination latitude'],
+    [createBookingPayload({ destination_latitude: 'far' }), 'non-numeric destination latitude'],
+    [createBookingPayload({ destination_latitude: null }), 'null destination latitude'],
+    [createBookingPayload({ destination_latitude: true }), 'boolean destination latitude'],
+    [createBookingPayload({ destination_latitude: {} }), 'object destination latitude'],
+    [createBookingPayload({ destination_latitude: 'Infinity' }), 'non-finite destination latitude'],
+    [createBookingPayload({ destination_latitude: -90.0001 }), 'destination latitude below range'],
+    [createBookingPayload({ destination_latitude: 90.0001 }), 'destination latitude above range'],
+    [createBookingPayload({ destination_longitude: undefined }), 'missing destination longitude'],
+    [createBookingPayload({ destination_longitude: '' }), 'empty destination longitude'],
+    [createBookingPayload({ destination_longitude: 'far' }), 'non-numeric destination longitude'],
+    [createBookingPayload({ destination_longitude: null }), 'null destination longitude'],
+    [createBookingPayload({ destination_longitude: false }), 'boolean destination longitude'],
+    [createBookingPayload({ destination_longitude: {} }), 'object destination longitude'],
+    [createBookingPayload({ destination_longitude: 'NaN' }), 'non-finite destination longitude'],
+    [createBookingPayload({ destination_longitude: -180.0001 }), 'destination longitude below range'],
+    [createBookingPayload({ destination_longitude: 180.0001 }), 'destination longitude above range']
   ])('rejects invalid booking input: %j', async (booking) => {
     const response = await request(app)
       .post('/api/rides')
@@ -1442,6 +1527,150 @@ describe('POST /api/rides', () => {
 
     expect(response.status).toBe(400);
     expect(response.body.success).toBe(false);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test('returns 502 for a non-OK OSRM HTTP response', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      json: jest.fn()
+    });
+
+    const response = await request(app)
+      .post('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`)
+      .send(createBookingPayload());
+
+    expect(response.status).toBe(502);
+    expect(response.body).toEqual({
+      success: false,
+      message: 'Road route service is unavailable'
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test('returns 502 for malformed OSRM JSON', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: jest.fn().mockRejectedValue(new SyntaxError('Invalid JSON'))
+    });
+
+    const response = await request(app)
+      .post('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`)
+      .send(createBookingPayload());
+
+    expect(response.status).toBe(502);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test.each(['NoRoute', 'NoSegment'])(
+    'returns 422 for OSRM %s',
+    async (code) => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: jest.fn().mockResolvedValue({ code })
+      });
+
+      const response = await request(app)
+        .post('/api/rides')
+        .set('Authorization', `Bearer ${createToken()}`)
+        .send(createBookingPayload());
+
+      expect(response.status).toBe(422);
+      expect(response.body).toEqual({
+        success: false,
+        message: 'No road route could be found'
+      });
+      expect(execute).not.toHaveBeenCalled();
+    }
+  );
+
+  test('returns 422 for OSRM Ok with empty routes', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: jest.fn().mockResolvedValue({
+        code: 'Ok',
+        routes: []
+      })
+    });
+
+    const response = await request(app)
+      .post('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`)
+      .send(createBookingPayload());
+
+    expect(response.status).toBe(422);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [{ code: 'Ok' }, 'missing routes'],
+    [{ code: 'Ok', routes: {} }, 'non-array routes']
+  ])('returns 502 for %s OSRM response', async (body) => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: jest.fn().mockResolvedValue(body)
+    });
+
+    const response = await request(app)
+      .post('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`)
+      .send(createBookingPayload());
+
+    expect(response.status).toBe(502);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [{ code: 'Ok', routes: [{}] }, 'missing route distance'],
+    [{ code: 'Ok', routes: [{ distance: null }] }, 'null route distance'],
+    [{ code: 'Ok', routes: [{ distance: 'far' }] }, 'non-numeric route distance'],
+    [{ code: 'Ok', routes: [{ distance: 0 }] }, 'zero route distance'],
+    [{ code: 'Ok', routes: [{ distance: -100 }] }, 'negative route distance']
+  ])('returns 502 for %s OSRM response', async (body) => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: jest.fn().mockResolvedValue(body)
+    });
+
+    const response = await request(app)
+      .post('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`)
+      .send(createBookingPayload());
+
+    expect(response.status).toBe(502);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test('returns 422 when OSRM distance exceeds the supported maximum', async () => {
+    mockOsrmSuccess(100000000000);
+
+    const response = await request(app)
+      .post('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`)
+      .send(createBookingPayload());
+
+    expect(response.status).toBe(422);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test('returns 504 for an aborted OSRM request', async () => {
+    const abortError = new Error('The operation was aborted');
+    abortError.name = 'AbortError';
+    global.fetch = jest.fn().mockRejectedValue(abortError);
+
+    const response = await request(app)
+      .post('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`)
+      .send(createBookingPayload());
+
+    expect(response.status).toBe(504);
+    expect(response.body).toEqual({
+      success: false,
+      message: 'Road route service timed out'
+    });
     expect(execute).not.toHaveBeenCalled();
   });
 
@@ -1451,28 +1680,22 @@ describe('POST /api/rides', () => {
       const response = await request(app)
         .post('/api/rides')
         .set('Authorization', `Bearer ${createToken(role)}`)
-        .send({
-          pickup_location: 'Campus Gate',
-          dropoff_location: 'Library',
-          estimated_distance_km: 2
-        });
+          .send(createBookingPayload());
 
       expect(response.status).toBe(403);
+      expect(global.fetch).not.toHaveBeenCalled();
       expect(execute).not.toHaveBeenCalled();
     }
   );
 
   test('forwards unexpected database errors to the error handler', async () => {
+    mockOsrmSuccess(10000);
     execute.mockRejectedValueOnce(new Error('Database unavailable'));
 
     const response = await request(app)
       .post('/api/rides')
       .set('Authorization', `Bearer ${createToken()}`)
-      .send({
-        pickup_location: 'Campus Gate',
-        dropoff_location: 'Library',
-        estimated_distance_km: 2
-      });
+      .send(createBookingPayload());
 
     expect(response.status).toBe(500);
     expect(response.body).toEqual({
@@ -1484,13 +1707,10 @@ describe('POST /api/rides', () => {
   test('rejects unauthenticated requests', async () => {
     const response = await request(app)
       .post('/api/rides')
-      .send({
-        pickup_location: 'Campus Gate',
-        dropoff_location: 'Library',
-        estimated_distance_km: 2
-      });
+      .send(createBookingPayload());
 
     expect(response.status).toBe(401);
+    expect(global.fetch).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
   });
 });

@@ -97,6 +97,62 @@ body {
   padding: clamp(1.5rem, 4vw, 2.25rem);
 }
 
+.map-container {
+  width: 100%;
+  height: 400px;
+  min-height: 400px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.map-column {
+  display: grid;
+  gap: 0.75rem;
+  height: 100%;
+}
+
+.location-selection-panel {
+  padding: 0.85rem 1rem;
+  background: #fff;
+  border: 1px solid var(--rideshare-border);
+  border-radius: 0.75rem;
+  font-size: 0.875rem;
+}
+
+.location-selection-hint {
+  color: #5b667a;
+}
+
+.location-coordinates {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.location-marker {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-right: 0.35rem;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(23, 32, 51, 0.15);
+}
+
+.pickup-marker {
+  background: #22c55e;
+}
+
+.destination-marker {
+  background: #2563eb;
+}
+
+@media (max-width: 991.98px) {
+  .map-container {
+    height: 300px;
+    min-height: 300px;
+  }
+}
+
 .form-control {
   border-color: #d8dfeb;
   padding: 0.7rem 0.85rem;
@@ -105,6 +161,68 @@ body {
 .form-control:focus {
   border-color: var(--rideshare-blue);
   box-shadow: 0 0 0 0.2rem rgba(37, 99, 235, 0.14);
+}
+
+.pickup-autocomplete {
+  position: relative;
+}
+
+.destination-autocomplete {
+  position: relative;
+}
+
+.pickup-suggestions,
+.destination-suggestions {
+  position: absolute;
+  z-index: 1000;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  width: 100%;
+  max-height: 240px;
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid #d8dfeb;
+  border-radius: 0.65rem;
+  box-shadow: 0 0.75rem 1.5rem rgba(23, 32, 51, 0.12);
+}
+
+.pickup-suggestion,
+.pickup-suggestion-message,
+.destination-suggestion,
+.destination-suggestion-message {
+  display: block;
+  width: 100%;
+  padding: 0.7rem 0.85rem;
+  border: 0;
+  border-bottom: 1px solid var(--rideshare-border);
+  background: #fff;
+  color: var(--rideshare-dark);
+  text-align: left;
+  font-size: 0.875rem;
+}
+
+.pickup-suggestion:last-child,
+.destination-suggestion:last-child {
+  border-bottom: 0;
+  border-radius: 0 0 0.65rem 0.65rem;
+}
+
+.pickup-suggestion:first-child,
+.destination-suggestion:first-child {
+  border-radius: 0.65rem 0.65rem 0 0;
+}
+
+.pickup-suggestion:hover,
+.pickup-suggestion.active,
+.destination-suggestion:hover,
+.destination-suggestion.active {
+  background: var(--rideshare-soft);
+  color: #1e40af;
+}
+
+.pickup-suggestion-message,
+.destination-suggestion-message {
+  color: #5b667a;
 }
 
 .result-panel {

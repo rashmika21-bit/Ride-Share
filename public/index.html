@@ -11,6 +11,10 @@
     integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
     crossorigin="anonymous"
   >
+  <link
+    rel="stylesheet"
+    href="leaflet/leaflet.css"
+  >
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -135,12 +139,9 @@
         <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-4">
           <div>
             <p class="eyebrow mb-2">Passenger dashboard</p>
-            <h2 class="h3 mb-1">Your rides</h2>
-            <p class="text-secondary mb-0">Book a trip and keep track of its progress.</p>
+            <h2 class="h3 mb-1">Plan your journey</h2>
+            <p class="text-secondary mb-0">Choose your pickup and destination.</p>
           </div>
-          <button id="refresh-rides-button" class="btn btn-outline-primary" type="button">
-            Refresh rides
-          </button>
         </div>
 
         <div id="dashboard-message" class="alert d-none" role="status" aria-live="polite"></div>
@@ -156,15 +157,55 @@
               <form id="booking-form" novalidate>
                 <div class="mb-3">
                   <label class="form-label" for="pickup-location">Pickup location</label>
-                  <input class="form-control" id="pickup-location" name="pickup_location" type="text" maxlength="255" required>
+                  <div class="pickup-autocomplete">
+                    <input
+                      class="form-control"
+                      id="pickup-location"
+                      name="pickup_location"
+                      type="text"
+                      maxlength="255"
+                      autocomplete="off"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-controls="pickup-suggestions"
+                      aria-expanded="false"
+                      required
+                    >
+                    <div
+                      id="pickup-suggestions"
+                      class="pickup-suggestions d-none"
+                      role="listbox"
+                      aria-label="Pickup location suggestions"
+                    ></div>
+                  </div>
                 </div>
                 <div class="mb-3">
                   <label class="form-label" for="dropoff-location">Drop-off location</label>
-                  <input class="form-control" id="dropoff-location" name="dropoff_location" type="text" maxlength="255" required>
+                  <div class="destination-autocomplete">
+                    <input
+                      class="form-control"
+                      id="dropoff-location"
+                      name="dropoff_location"
+                      type="text"
+                      maxlength="255"
+                      autocomplete="off"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-controls="destination-suggestions"
+                      aria-expanded="false"
+                      required
+                    >
+                    <div
+                      id="destination-suggestions"
+                      class="destination-suggestions d-none"
+                      role="listbox"
+                      aria-label="Destination location suggestions"
+                    ></div>
+                  </div>
                 </div>
                 <div class="mb-4">
                   <label class="form-label" for="estimated-distance">Estimated distance (km)</label>
-                  <input class="form-control" id="estimated-distance" name="estimated_distance_km" type="number" min="0.01" step="0.01" required>
+                  <input class="form-control" id="estimated-distance" name="estimated_distance_km" type="number" min="0.01" step="0.01" readonly required>
                 </div>
                 <button id="booking-submit" class="btn btn-primary w-100" type="submit">
                   <span class="button-label">Request ride</span>
@@ -175,7 +216,41 @@
           </div>
 
           <div class="col-lg-7">
-            <div class="form-card h-100">
+            <div class="map-column">
+              <div id="ride-map" class="map-container form-card" aria-label="Ride map"></div>
+              <div class="location-selection-panel" aria-live="polite">
+                <p id="location-selection-hint" class="location-selection-hint mb-2">
+                  Click the map to select your pickup location.
+                </p>
+                <div class="location-coordinates">
+                  <div>
+                    <span class="location-marker pickup-marker" aria-hidden="true"></span>
+                    <strong>Pickup:</strong>
+                    <span id="pickup-coordinates">Not selected</span>
+                  </div>
+                  <div>
+                    <span class="location-marker destination-marker" aria-hidden="true"></span>
+                    <strong>Destination:</strong>
+                    <span id="destination-coordinates">Not selected</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="row mt-4">
+          <div class="col-12">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-3">
+              <div>
+                <h3 class="h4 mb-1">Ride history</h3>
+                <p class="text-secondary mb-0">Review rides you have requested.</p>
+              </div>
+              <button id="refresh-rides-button" class="btn btn-outline-primary" type="button">
+                Refresh rides
+              </button>
+            </div>
+            <div class="form-card">
               <div id="rides-loading" class="text-secondary d-none" role="status">
                 Loading your rides...
               </div>
@@ -241,6 +316,7 @@
     </div>
   </footer>
 
+  <script src="leaflet/leaflet.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
