@@ -16,6 +16,8 @@
     href="leaflet/leaflet.css"
   >
   <link rel="stylesheet" href="styles.css">
+  <script src="leaflet/leaflet.js" defer></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
   <nav class="navbar navbar-expand-lg bg-white border-bottom sticky-top">
@@ -27,14 +29,60 @@
       <span class="navbar-text small text-secondary d-none d-sm-inline">
         Simple rides. Better journeys.
       </span>
-      <div id="session-controls" class="d-none align-items-center gap-3">
-        <span id="session-user" class="small text-secondary"></span>
-        <button id="logout-button" class="btn btn-outline-secondary btn-sm" type="button">
-          Log out
+      <div class="navbar-actions ms-auto d-flex align-items-center gap-2">
+        <button
+          id="theme-toggle"
+          class="btn btn-outline-secondary btn-sm theme-toggle"
+          type="button"
+          aria-label="Switch to dark theme"
+          aria-pressed="false"
+        >
+          <svg
+            id="theme-moon-icon"
+            class="theme-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"></path>
+          </svg>
+          <svg
+            id="theme-sun-icon"
+            class="theme-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            hidden
+          >
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"></path>
+          </svg>
         </button>
+        <div id="session-controls" class="d-none align-items-center gap-3">
+          <span id="session-user" class="small text-secondary navbar-session-user"></span>
+          <button id="logout-button" class="btn btn-outline-secondary btn-sm" type="button">
+            Log out
+          </button>
+        </div>
       </div>
     </div>
   </nav>
+
+  <div
+    id="ride-notifications"
+    class="ride-notifications position-fixed top-0 end-0 p-3 d-flex flex-column gap-2"
+    aria-live="polite"
+    aria-relevant="additions"
+    aria-atomic="false"
+  ></div>
 
   <main>
     <section id="hero-section" class="hero-section">
@@ -131,6 +179,50 @@
             </div>
           </div>
         </div>
+
+        <div class="row g-4 mt-1">
+          <div class="col-lg-7">
+            <div class="form-card">
+              <div class="mb-4">
+                <p class="eyebrow mb-2">Ready to drive?</p>
+                <h2 class="h3">Register as a Driver</h2>
+                <p class="text-secondary mb-0">Create a driver account to accept rides.</p>
+              </div>
+              <form id="driver-register-form" novalidate>
+                <div class="mb-3">
+                  <label class="form-label" for="driver-register-name">Full Name</label>
+                  <input class="form-control" id="driver-register-name" name="name" type="text" autocomplete="name" required>
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="driver-register-email">Email Address</label>
+                  <input class="form-control" id="driver-register-email" name="email" type="email" autocomplete="email" required>
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="driver-register-password">Password</label>
+                  <input class="form-control" id="driver-register-password" name="password" type="password" minlength="8" autocomplete="new-password" required>
+                  <div class="form-text">Use at least 8 characters.</div>
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="driver-license-number">License Number</label>
+                  <input class="form-control" id="driver-license-number" name="license_number" type="text" maxlength="50" required>
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="driver-vehicle-model">Vehicle Model</label>
+                  <input class="form-control" id="driver-vehicle-model" name="vehicle_model" type="text" maxlength="100" required>
+                </div>
+                <div class="mb-4">
+                  <label class="form-label" for="driver-vehicle-number">Vehicle Number</label>
+                  <input class="form-control" id="driver-vehicle-number" name="vehicle_number" type="text" maxlength="30" required>
+                </div>
+                <button class="btn btn-dark w-100" type="submit">
+                  <span class="button-label">Register as a Driver</span>
+                  <span class="spinner-border spinner-border-sm d-none" aria-hidden="true"></span>
+                </button>
+              </form>
+              <div id="driver-register-result" class="result-panel d-none mt-4" role="status" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -145,6 +237,61 @@
         </div>
 
         <div id="dashboard-message" class="alert d-none" role="status" aria-live="polite"></div>
+
+        <section id="active-ride-summary" class="form-card mb-4" aria-labelledby="active-ride-heading">
+          <div class="d-flex justify-content-between align-items-start gap-3 mb-3">
+            <div>
+              <p class="eyebrow mb-2">Ride tracking</p>
+              <h3 id="active-ride-heading" class="h4 mb-0">Active ride</h3>
+            </div>
+            <span id="active-ride-status" class="badge text-bg-primary d-none"></span>
+          </div>
+          <p id="active-ride-empty" class="text-secondary mb-0" role="status" aria-live="polite">
+            No active rides right now.
+          </p>
+          <div id="active-ride-details" class="d-none">
+            <div class="row g-3 mb-3">
+              <div class="col-sm-6">
+                <p class="small text-secondary mb-1">Ride ID</p>
+                <p id="active-ride-id" class="mb-0"></p>
+              </div>
+              <div class="col-sm-6">
+                <p class="small text-secondary mb-1">Fare</p>
+                <p id="active-ride-fare" class="mb-0"></p>
+              </div>
+              <div class="col-sm-6">
+                <p class="small text-secondary mb-1">Pickup</p>
+                <p id="active-ride-pickup" class="mb-0"></p>
+              </div>
+              <div class="col-sm-6">
+                <p class="small text-secondary mb-1">Drop-off</p>
+                <p id="active-ride-dropoff" class="mb-0"></p>
+              </div>
+            </div>
+            <ol class="list-unstyled row g-2 mb-0" aria-label="Ride status timeline">
+              <li class="col-12 col-sm-6 col-xl-3">
+                <div data-active-ride-step class="border rounded p-3 h-100 text-secondary">
+                  Ride Requested
+                </div>
+              </li>
+              <li class="col-12 col-sm-6 col-xl-3">
+                <div data-active-ride-step class="border rounded p-3 h-100 text-secondary">
+                  Driver Accepted
+                </div>
+              </li>
+              <li class="col-12 col-sm-6 col-xl-3">
+                <div data-active-ride-step class="border rounded p-3 h-100 text-secondary">
+                  Ride In Progress
+                </div>
+              </li>
+              <li class="col-12 col-sm-6 col-xl-3">
+                <div data-active-ride-step class="border rounded p-3 h-100 text-secondary">
+                  Ride Completed
+                </div>
+              </li>
+            </ol>
+          </div>
+        </section>
 
         <div class="row g-4">
           <div class="col-lg-5">
@@ -307,7 +454,172 @@
         </div>
       </div>
     </section>
+
+    <section id="admin-dashboard" class="dashboard-section py-5 d-none">
+      <div class="container">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-4">
+          <div>
+            <p class="eyebrow mb-2">Admin dashboard</p>
+            <h2 class="h3 mb-1">RideShare analytics</h2>
+            <p class="text-secondary mb-0">Review platform totals and recent rides.</p>
+          </div>
+          <button id="refresh-admin-analytics-button" class="btn btn-outline-primary" type="button">
+            Refresh analytics
+          </button>
+        </div>
+
+        <div id="admin-message" class="alert d-none" role="status" aria-live="polite"></div>
+        <div id="admin-analytics-loading" class="text-secondary d-none mb-3" role="status" aria-live="polite">
+          Loading analytics...
+        </div>
+
+        <div class="row row-cols-1 row-cols-md-3 g-3 mb-4">
+          <div class="col">
+            <div class="form-card h-100">
+              <p class="text-secondary mb-2">Total passengers</p>
+              <p id="analytics-total-passengers" class="display-6 mb-0">0</p>
+            </div>
+          </div>
+          <div class="col">
+            <div class="form-card h-100">
+              <p class="text-secondary mb-2">Total drivers</p>
+              <p id="analytics-total-drivers" class="display-6 mb-0">0</p>
+            </div>
+          </div>
+          <div class="col">
+            <div class="form-card h-100">
+              <p class="text-secondary mb-2">Total rides</p>
+              <p id="analytics-total-rides" class="display-6 mb-0">0</p>
+            </div>
+          </div>
+        </div>
+
+        <section class="mb-4" aria-labelledby="admin-ride-status-heading">
+          <div class="mb-3">
+            <h3 id="admin-ride-status-heading" class="h4 mb-1">Ride status counts</h3>
+          </div>
+          <div class="row row-cols-2 row-cols-md-3 row-cols-xl-5 g-3">
+            <div class="col">
+              <div class="form-card h-100">
+                <p class="text-secondary mb-2">Requested</p>
+                <p id="analytics-requested-rides" class="h2 mb-0">0</p>
+              </div>
+            </div>
+            <div class="col">
+              <div class="form-card h-100">
+                <p class="text-secondary mb-2">Accepted</p>
+                <p id="analytics-accepted-rides" class="h2 mb-0">0</p>
+              </div>
+            </div>
+            <div class="col">
+              <div class="form-card h-100">
+                <p class="text-secondary mb-2">In progress</p>
+                <p id="analytics-in-progress-rides" class="h2 mb-0">0</p>
+              </div>
+            </div>
+            <div class="col">
+              <div class="form-card h-100">
+                <p class="text-secondary mb-2">Completed</p>
+                <p id="analytics-completed-rides" class="h2 mb-0">0</p>
+              </div>
+            </div>
+            <div class="col">
+              <div class="form-card h-100">
+                <p class="text-secondary mb-2">Cancelled</p>
+                <p id="analytics-cancelled-rides" class="h2 mb-0">0</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="form-card" aria-labelledby="admin-recent-rides-heading">
+          <div class="mb-3">
+            <h3 id="admin-recent-rides-heading" class="h4 mb-1">Recent rides</h3>
+            <p class="text-secondary mb-0">Latest ride requests across the platform.</p>
+          </div>
+          <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th scope="col">Ride ID</th>
+                  <th scope="col">Passenger</th>
+                  <th scope="col">Driver</th>
+                  <th scope="col">Pickup</th>
+                  <th scope="col">Drop-off</th>
+                  <th scope="col">Fare</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Requested at</th>
+                </tr>
+              </thead>
+              <tbody id="admin-recent-rides" aria-live="polite">
+                <tr>
+                  <td colspan="8" class="text-center text-secondary py-4">No recent rides found.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </section>
   </main>
+
+  <dialog id="receipt-dialog" class="receipt-dialog" aria-labelledby="receipt-dialog-title">
+    <div class="receipt-document">
+      <header class="receipt-header">
+        <p class="eyebrow mb-2">RideShare</p>
+        <h2 id="receipt-dialog-title" class="h3 mb-1">Ride Receipt</h2>
+        <p class="text-secondary mb-0">Your completed ride details</p>
+      </header>
+
+      <dl class="receipt-details">
+        <div class="receipt-row">
+          <dt>Ride ID</dt>
+          <dd id="receipt-ride-id"></dd>
+        </div>
+        <div class="receipt-row">
+          <dt>Booking date</dt>
+          <dd id="receipt-booking-date"></dd>
+        </div>
+        <div class="receipt-row">
+          <dt>Pickup location</dt>
+          <dd id="receipt-pickup"></dd>
+        </div>
+        <div class="receipt-row">
+          <dt>Destination</dt>
+          <dd id="receipt-destination"></dd>
+        </div>
+        <div class="receipt-row">
+          <dt>Driver</dt>
+          <dd id="receipt-driver"></dd>
+        </div>
+        <div class="receipt-row">
+          <dt>Estimated distance</dt>
+          <dd id="receipt-distance"></dd>
+        </div>
+        <div class="receipt-row">
+          <dt>Total fare</dt>
+          <dd id="receipt-fare"></dd>
+        </div>
+        <div id="receipt-rating-row" class="receipt-row d-none">
+          <dt>Passenger rating</dt>
+          <dd id="receipt-rating"></dd>
+        </div>
+        <div id="receipt-feedback-row" class="receipt-row d-none">
+          <dt>Passenger feedback</dt>
+          <dd id="receipt-feedback"></dd>
+        </div>
+      </dl>
+
+      <div class="receipt-actions">
+        <button id="receipt-print-button" class="btn btn-primary" type="button">
+          Print / Save as PDF
+        </button>
+        <button id="receipt-close-button" class="btn btn-outline-secondary" type="button">
+          Close
+        </button>
+      </div>
+    </div>
+  </dialog>
 
   <footer class="border-top py-4">
     <div class="container d-flex flex-column flex-sm-row justify-content-between gap-2 small text-secondary">
@@ -316,7 +628,5 @@
     </div>
   </footer>
 
-  <script src="leaflet/leaflet.js"></script>
-  <script src="app.js"></script>
 </body>
 </html>

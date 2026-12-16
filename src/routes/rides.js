@@ -628,8 +628,38 @@ router.get('/', authorize('passenger'), async (request, response, next) => {
   try {
     const pool = getPool();
     const [rides] = await pool.execute(
-      'SELECT id, passenger_id, driver_id, pickup_location, dropoff_location, estimated_distance_km, fare, status, requested_at, accepted_at, completed_at, cancelled_at FROM rides WHERE passenger_id = ? ORDER BY requested_at DESC',
-      [request.user.userId]
+      `SELECT rides.id, rides.passenger_id, rides.driver_id,
+              rides.pickup_location, rides.dropoff_location,
+              rides.estimated_distance_km, rides.fare, rides.status,
+              rides.requested_at, rides.accepted_at, rides.completed_at,
+              rides.cancelled_at,
+              driver_user.name AS driver_name,
+              driver_aggregates.average_rating AS driver_average_rating,
+              COALESCE(driver_aggregates.rating_count, 0) AS driver_rating_count,
+              passenger_rating.rating AS passenger_rating,
+              passenger_rating.feedback AS passenger_feedback
+       FROM rides
+       LEFT JOIN drivers AS assigned_driver
+         ON assigned_driver.id = rides.driver_id
+       LEFT JOIN users AS driver_user
+         ON driver_user.id = assigned_driver.user_id
+       LEFT JOIN (
+         SELECT rated_rides.driver_id,
+                AVG(rating_entries.rating) AS average_rating,
+                COUNT(rating_entries.ride_id) AS rating_count
+         FROM ride_ratings AS rating_entries
+         INNER JOIN rides AS rated_rides
+           ON rated_rides.id = rating_entries.ride_id
+         WHERE rated_rides.status = ?
+           AND rated_rides.driver_id IS NOT NULL
+         GROUP BY rated_rides.driver_id
+       ) AS driver_aggregates
+         ON driver_aggregates.driver_id = rides.driver_id
+       LEFT JOIN ride_ratings AS passenger_rating
+         ON passenger_rating.ride_id = rides.id
+       WHERE rides.passenger_id = ?
+       ORDER BY rides.requested_at DESC`,
+      ['completed', request.user.userId]
     );
 
     return response.status(200).json({
@@ -638,6 +668,129 @@ router.get('/', authorize('passenger'), async (request, response, next) => {
     });
   } catch (error) {
     return next(error);
+  }
+});
+
+router.post('/:id/rating', authorize('passenger'), async (request, response, next) => {
+  const rideId = Number(request.params.id);
+
+  if (
+    !/^\d+$/.test(request.params.id) ||
+    !Number.isSafeInteger(rideId) ||
+    rideId <= 0
+  ) {
+    return response.status(400).json({
+      success: false,
+      message: 'Ride ID must be a positive integer'
+    });
+  }
+
+  const { rating, feedback } = request.body || {};
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+    return response.status(400).json({
+      success: false,
+      message: 'Rating must be an integer between 1 and 5'
+    });
+  }
+
+  if (feedback !== undefined && typeof feedback !== 'string') {
+    return response.status(400).json({
+      success: false,
+      message: 'Feedback must be a string'
+    });
+  }
+
+  const normalizedFeedback = feedback === undefined
+    ? null
+    : feedback.trim() || null;
+  let connection;
+  let transactionStarted = false;
+
+  const rollbackSafely = async () => {
+    if (transactionStarted && connection) {
+      try {
+        await connection.rollback();
+      } catch {
+        // Preserve the original response or error if rollback also fails.
+      } finally {
+        transactionStarted = false;
+      }
+    }
+  };
+
+  try {
+    const pool = getPool();
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    transactionStarted = true;
+
+    const [rides] = await connection.execute(
+      `SELECT id, status, driver_id
+       FROM rides
+       WHERE id = ?
+         AND passenger_id = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [rideId, request.user.userId]
+    );
+
+    if (rides.length === 0) {
+      await rollbackSafely();
+      return response.status(404).json({
+        success: false,
+        message: 'Ride not found'
+      });
+    }
+
+    if (rides[0].status !== 'completed') {
+      await rollbackSafely();
+      return response.status(409).json({
+        success: false,
+        message: 'Only completed rides can be rated'
+      });
+    }
+
+    if (rides[0].driver_id === null) {
+      await rollbackSafely();
+      return response.status(409).json({
+        success: false,
+        message: 'A ride must have an assigned driver to be rated'
+      });
+    }
+
+    await connection.execute(
+      `INSERT INTO ride_ratings (ride_id, rating, feedback)
+       VALUES (?, ?, ?)`,
+      [rideId, rating, normalizedFeedback]
+    );
+
+    await connection.commit();
+    transactionStarted = false;
+
+    return response.status(201).json({
+      success: true,
+      message: 'Ride rated successfully',
+      data: {
+        ride_id: rideId,
+        rating,
+        feedback: normalizedFeedback
+      }
+    });
+  } catch (error) {
+    await rollbackSafely();
+
+    if (error.code === 'ER_DUP_ENTRY') {
+      return response.status(409).json({
+        success: false,
+        message: 'This ride has already been rated'
+      });
+    }
+
+    return next(error);
+  } finally {
+    if (connection) {
+      connection.release();
+    }
   }
 });
 

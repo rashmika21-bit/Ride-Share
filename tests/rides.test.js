@@ -1089,7 +1089,12 @@ describe('GET /api/rides', () => {
         requested_at: '2026-10-25 10:00:00',
         accepted_at: null,
         completed_at: null,
-        cancelled_at: null
+        cancelled_at: null,
+        driver_name: null,
+        driver_average_rating: null,
+        driver_rating_count: 0,
+        passenger_rating: null,
+        passenger_feedback: null
       }
     ];
     execute.mockResolvedValueOnce([rides]);
@@ -1104,8 +1109,173 @@ describe('GET /api/rides', () => {
       data: rides
     });
     expect(execute).toHaveBeenCalledWith(
-      'SELECT id, passenger_id, driver_id, pickup_location, dropoff_location, estimated_distance_km, fare, status, requested_at, accepted_at, completed_at, cancelled_at FROM rides WHERE passenger_id = ? ORDER BY requested_at DESC',
-      [42]
+      expect.stringContaining('GROUP BY rated_rides.driver_id'),
+      ['completed', 42]
+    );
+    expect(execute.mock.calls[0][0]).toContain(
+      'AVG(rating_entries.rating) AS average_rating'
+    );
+    expect(execute.mock.calls[0][0]).toContain(
+      'passenger_rating.feedback AS passenger_feedback'
+    );
+  });
+
+  test('returns a driver average and count aggregated from multiple ratings', async () => {
+    execute.mockResolvedValueOnce([[
+      {
+        id: 12,
+        driver_id: 7,
+        driver_name: 'Driver One',
+        driver_average_rating: 4.5,
+        driver_rating_count: 2,
+        passenger_rating: null,
+        passenger_feedback: null
+      }
+    ]]);
+
+    const response = await request(app)
+      .get('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data[0]).toMatchObject({
+      driver_name: 'Driver One',
+      driver_average_rating: 4.5,
+      driver_rating_count: 2
+    });
+    expect(execute.mock.calls[0][0]).toContain(
+      'COUNT(rating_entries.ride_id) AS rating_count'
+    );
+  });
+
+  test('returns a null average and zero count for a driver without ratings', async () => {
+    execute.mockResolvedValueOnce([[
+      {
+        id: 12,
+        driver_id: 7,
+        driver_name: 'Driver One',
+        driver_average_rating: null,
+        driver_rating_count: 0,
+        passenger_rating: null,
+        passenger_feedback: null
+      }
+    ]]);
+
+    const response = await request(app)
+      .get('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`);
+
+    expect(response.body.data[0]).toMatchObject({
+      driver_name: 'Driver One',
+      driver_average_rating: null,
+      driver_rating_count: 0
+    });
+  });
+
+  test('returns the authenticated passenger rating and feedback for the ride', async () => {
+    execute.mockResolvedValueOnce([[
+      {
+        id: 12,
+        driver_id: 7,
+        driver_name: 'Driver One',
+        driver_average_rating: 5,
+        driver_rating_count: 1,
+        passenger_rating: 5,
+        passenger_feedback: 'Very professional driver'
+      }
+    ]]);
+
+    const response = await request(app)
+      .get('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`);
+
+    expect(response.body.data[0]).toMatchObject({
+      passenger_rating: 5,
+      passenger_feedback: 'Very professional driver'
+    });
+    expect(execute.mock.calls[0][0]).toContain(
+      'LEFT JOIN ride_ratings AS passenger_rating'
+    );
+  });
+
+  test('returns null passenger rating fields for an unrated completed ride', async () => {
+    execute.mockResolvedValueOnce([[
+      {
+        id: 12,
+        status: 'completed',
+        driver_id: 7,
+        driver_name: 'Driver One',
+        driver_average_rating: 4,
+        driver_rating_count: 3,
+        passenger_rating: null,
+        passenger_feedback: null
+      }
+    ]]);
+
+    const response = await request(app)
+      .get('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`);
+
+    expect(response.body.data[0]).toMatchObject({
+      status: 'completed',
+      passenger_rating: null,
+      passenger_feedback: null
+    });
+  });
+
+  test('returns null driver details and zero ratings for an unassigned ride', async () => {
+    execute.mockResolvedValueOnce([[
+      {
+        id: 12,
+        driver_id: null,
+        driver_name: null,
+        driver_average_rating: null,
+        driver_rating_count: 0,
+        passenger_rating: null,
+        passenger_feedback: null
+      }
+    ]]);
+
+    const response = await request(app)
+      .get('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`);
+
+    expect(response.body.data[0]).toMatchObject({
+      driver_id: null,
+      driver_name: null,
+      driver_average_rating: null,
+      driver_rating_count: 0,
+      passenger_rating: null,
+      passenger_feedback: null
+    });
+  });
+
+  test('returns multiple rides for the same driver without duplicating them', async () => {
+    execute.mockResolvedValueOnce([[
+      {
+        id: 12,
+        driver_id: 7,
+        driver_name: 'Driver One',
+        driver_average_rating: 4.5,
+        driver_rating_count: 2
+      },
+      {
+        id: 11,
+        driver_id: 7,
+        driver_name: 'Driver One',
+        driver_average_rating: 4.5,
+        driver_rating_count: 2
+      }
+    ]]);
+
+    const response = await request(app)
+      .get('/api/rides')
+      .set('Authorization', `Bearer ${createToken()}`);
+
+    expect(response.body.data).toHaveLength(2);
+    expect(response.body.data.map((ride) => ride.id)).toEqual([12, 11]);
+    expect(execute.mock.calls[0][0]).toContain(
+      'GROUP BY rated_rides.driver_id'
     );
   });
 
@@ -1121,7 +1291,10 @@ describe('GET /api/rides', () => {
       success: true,
       data: []
     });
-    expect(execute).toHaveBeenCalledWith(expect.any(String), [42]);
+    expect(execute).toHaveBeenCalledWith(
+      expect.any(String),
+      ['completed', 42]
+    );
   });
 
   test('uses the authenticated passenger ID as the query parameter', async () => {
@@ -1136,7 +1309,10 @@ describe('GET /api/rides', () => {
       .get('/api/rides')
       .set('Authorization', `Bearer ${token}`);
 
-    expect(execute).toHaveBeenCalledWith(expect.any(String), [73]);
+    expect(execute).toHaveBeenCalledWith(
+      expect.any(String),
+      ['completed', 73]
+    );
   });
 
   test('forwards database errors to the error handler', async () => {
@@ -1354,6 +1530,245 @@ describe('POST /api/rides', () => {
       expect(response.body).toEqual({
         success: false,
         message: 'Internal server error'
+      });
+    });
+
+    describe('POST /api/rides/:id/rating', () => {
+      let connection;
+      let execute;
+      let getConnection;
+      let beginTransaction;
+      let commit;
+      let rollback;
+      let release;
+
+      beforeEach(() => {
+        execute = jest.fn();
+        beginTransaction = jest.fn().mockResolvedValue();
+        commit = jest.fn().mockResolvedValue();
+        rollback = jest.fn().mockResolvedValue();
+        release = jest.fn();
+        connection = {
+          beginTransaction,
+          commit,
+          execute,
+          release,
+          rollback
+        };
+        getConnection = jest.fn().mockResolvedValue(connection);
+        getPool.mockReturnValue({ getConnection });
+      });
+
+      afterEach(() => {
+        jest.clearAllMocks();
+      });
+
+      function mockRateableRide(ride = {}) {
+        execute.mockResolvedValueOnce([[
+          {
+            id: 12,
+            status: 'completed',
+            driver_id: 7,
+            ...ride
+          }
+        ]]);
+      }
+
+      test('submits a rating and feedback for an owned completed ride', async () => {
+        mockRateableRide();
+        execute.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+        const response = await request(app)
+          .post('/api/rides/12/rating')
+          .set('Authorization', `Bearer ${createToken()}`)
+          .send({ rating: 5, feedback: 'Very professional driver' });
+
+        expect(response.status).toBe(201);
+        expect(response.body).toEqual({
+          success: true,
+          message: 'Ride rated successfully',
+          data: {
+            ride_id: 12,
+            rating: 5,
+            feedback: 'Very professional driver'
+          }
+        });
+        expect(execute).toHaveBeenNthCalledWith(
+          1,
+          expect.stringContaining('passenger_id = ?'),
+          [12, 42]
+        );
+        expect(execute).toHaveBeenNthCalledWith(
+          2,
+          expect.stringContaining('INSERT INTO ride_ratings (ride_id, rating, feedback)'),
+          [12, 5, 'Very professional driver']
+        );
+        expect(beginTransaction).toHaveBeenCalledTimes(1);
+        expect(commit).toHaveBeenCalledTimes(1);
+        expect(rollback).not.toHaveBeenCalled();
+        expect(release).toHaveBeenCalledTimes(1);
+      });
+
+      test('allows feedback to be omitted', async () => {
+        mockRateableRide();
+        execute.mockResolvedValueOnce([{ affectedRows: 1 }]);
+
+        const response = await request(app)
+          .post('/api/rides/12/rating')
+          .set('Authorization', `Bearer ${createToken()}`)
+          .send({ rating: 4 });
+
+        expect(response.status).toBe(201);
+        expect(response.body.data.feedback).toBeNull();
+        expect(execute).toHaveBeenNthCalledWith(
+          2,
+          expect.stringContaining('INSERT INTO ride_ratings'),
+          [12, 4, null]
+        );
+      });
+
+      test.each(['0', '-1', 'abc', '1.5', '9007199254740992'])(
+        'rejects invalid ride ID %s',
+        async (rideId) => {
+          const response = await request(app)
+            .post(`/api/rides/${rideId}/rating`)
+            .set('Authorization', `Bearer ${createToken()}`)
+            .send({ rating: 5 });
+
+          expect(response.status).toBe(400);
+          expect(getConnection).not.toHaveBeenCalled();
+        }
+      );
+
+      test.each([
+        [0, 'below the allowed range'],
+        [6, 'above the allowed range'],
+        [2.5, 'a decimal'],
+        ['5', 'a numeric string'],
+        ['not numeric', 'non-numeric']
+      ])('rejects rating %j (%s)', async (rating) => {
+        const response = await request(app)
+          .post('/api/rides/12/rating')
+          .set('Authorization', `Bearer ${createToken()}`)
+          .send({ rating });
+
+        expect(response.status).toBe(400);
+        expect(getConnection).not.toHaveBeenCalled();
+      });
+
+      test.each([42, null, {}, []])(
+        'rejects feedback of type %s',
+        async (feedback) => {
+          const response = await request(app)
+            .post('/api/rides/12/rating')
+            .set('Authorization', `Bearer ${createToken()}`)
+            .send({ rating: 5, feedback });
+
+          expect(response.status).toBe(400);
+          expect(getConnection).not.toHaveBeenCalled();
+        }
+      );
+
+      test('rejects unauthenticated requests', async () => {
+        const response = await request(app)
+          .post('/api/rides/12/rating')
+          .send({ rating: 5 });
+
+        expect(response.status).toBe(401);
+        expect(getConnection).not.toHaveBeenCalled();
+      });
+
+      test.each(['driver', 'admin'])(
+        'rejects a %s account',
+        async (role) => {
+          const response = await request(app)
+            .post('/api/rides/12/rating')
+            .set('Authorization', `Bearer ${createToken(role)}`)
+            .send({ rating: 5 });
+
+          expect(response.status).toBe(403);
+          expect(getConnection).not.toHaveBeenCalled();
+        }
+      );
+
+      test('returns 404 when a passenger attempts to rate another passenger ride', async () => {
+        execute.mockResolvedValueOnce([[]]);
+        const otherPassengerToken = jwt.sign(
+          { userId: 73, role: 'passenger' },
+          process.env.JWT_SECRET,
+          { expiresIn: '1h' }
+        );
+
+        const response = await request(app)
+          .post('/api/rides/12/rating')
+          .set('Authorization', `Bearer ${otherPassengerToken}`)
+          .send({ rating: 5, passenger_id: 42 });
+
+        expect(response.status).toBe(404);
+        expect(execute).toHaveBeenCalledWith(
+          expect.stringContaining('passenger_id = ?'),
+          [12, 73]
+        );
+        expect(rollback).toHaveBeenCalledTimes(1);
+        expect(execute).toHaveBeenCalledTimes(1);
+      });
+
+      test('returns 404 when the ride does not exist', async () => {
+        execute.mockResolvedValueOnce([[]]);
+
+        const response = await request(app)
+          .post('/api/rides/12/rating')
+          .set('Authorization', `Bearer ${createToken()}`)
+          .send({ rating: 5 });
+
+        expect(response.status).toBe(404);
+        expect(rollback).toHaveBeenCalledTimes(1);
+      });
+
+      test('rejects rides that are not completed', async () => {
+        mockRateableRide({ status: 'in_progress' });
+
+        const response = await request(app)
+          .post('/api/rides/12/rating')
+          .set('Authorization', `Bearer ${createToken()}`)
+          .send({ rating: 5 });
+
+        expect(response.status).toBe(409);
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(rollback).toHaveBeenCalledTimes(1);
+      });
+
+      test('rejects completed rides without an assigned driver', async () => {
+        mockRateableRide({ driver_id: null });
+
+        const response = await request(app)
+          .post('/api/rides/12/rating')
+          .set('Authorization', `Bearer ${createToken()}`)
+          .send({ rating: 5 });
+
+        expect(response.status).toBe(409);
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(rollback).toHaveBeenCalledTimes(1);
+      });
+
+      test('returns 409 when the ride already has a rating', async () => {
+        mockRateableRide();
+        const duplicateError = new Error('Duplicate entry');
+        duplicateError.code = 'ER_DUP_ENTRY';
+        execute.mockRejectedValueOnce(duplicateError);
+
+        const response = await request(app)
+          .post('/api/rides/12/rating')
+          .set('Authorization', `Bearer ${createToken()}`)
+          .send({ rating: 5 });
+
+        expect(response.status).toBe(409);
+        expect(response.body).toEqual({
+          success: false,
+          message: 'This ride has already been rated'
+        });
+        expect(rollback).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(1);
       });
     });
 

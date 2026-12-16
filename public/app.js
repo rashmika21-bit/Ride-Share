@@ -2,8 +2,14 @@
 
 let accessToken;
 let loggedInUser;
+const sessionStorageKey = 'rideshare-session';
+const themeStorageKey = 'rideshare-theme';
 
 const pageMessage = document.querySelector('#page-message');
+const themeToggleButton = document.querySelector('#theme-toggle');
+const themeMoonIcon = document.querySelector('#theme-moon-icon');
+const themeSunIcon = document.querySelector('#theme-sun-icon');
+initializeTheme();
 const heroSection = document.querySelector('#hero-section');
 const accessSection = document.querySelector('#access-section');
 const healthButton = document.querySelector('#health-button');
@@ -11,11 +17,25 @@ const healthIndicator = document.querySelector('#health-indicator');
 const healthMessage = document.querySelector('#health-message');
 const loginForm = document.querySelector('#login-form');
 const registerForm = document.querySelector('#register-form');
+const driverRegisterForm = document.querySelector('#driver-register-form');
 const sessionControls = document.querySelector('#session-controls');
 const sessionUser = document.querySelector('#session-user');
 const logoutButton = document.querySelector('#logout-button');
 const passengerDashboard = document.querySelector('#passenger-dashboard');
 const driverDashboard = document.querySelector('#driver-dashboard');
+const adminDashboard = document.querySelector('#admin-dashboard');
+const adminMessage = document.querySelector('#admin-message');
+const adminAnalyticsLoading = document.querySelector('#admin-analytics-loading');
+const refreshAdminAnalyticsButton = document.querySelector('#refresh-admin-analytics-button');
+const analyticsTotalPassengers = document.querySelector('#analytics-total-passengers');
+const analyticsTotalDrivers = document.querySelector('#analytics-total-drivers');
+const analyticsTotalRides = document.querySelector('#analytics-total-rides');
+const analyticsRequestedRides = document.querySelector('#analytics-requested-rides');
+const analyticsAcceptedRides = document.querySelector('#analytics-accepted-rides');
+const analyticsInProgressRides = document.querySelector('#analytics-in-progress-rides');
+const analyticsCompletedRides = document.querySelector('#analytics-completed-rides');
+const analyticsCancelledRides = document.querySelector('#analytics-cancelled-rides');
+const adminRecentRides = document.querySelector('#admin-recent-rides');
 const rideMapContainer = document.querySelector('#ride-map');
 const pickupLocationInput = document.querySelector('#pickup-location');
 const pickupSuggestions = document.querySelector('#pickup-suggestions');
@@ -26,11 +46,35 @@ const pickupCoordinates = document.querySelector('#pickup-coordinates');
 const destinationCoordinates = document.querySelector('#destination-coordinates');
 const locationSelectionHint = document.querySelector('#location-selection-hint');
 const dashboardMessage = document.querySelector('#dashboard-message');
+const rideNotifications = document.querySelector('#ride-notifications');
 const bookingForm = document.querySelector('#booking-form');
 const refreshRidesButton = document.querySelector('#refresh-rides-button');
 const ridesLoading = document.querySelector('#rides-loading');
 const ridesEmpty = document.querySelector('#rides-empty');
 const ridesList = document.querySelector('#rides-list');
+const receiptDialog = document.querySelector('#receipt-dialog');
+const receiptRideId = document.querySelector('#receipt-ride-id');
+const receiptBookingDate = document.querySelector('#receipt-booking-date');
+const receiptPickup = document.querySelector('#receipt-pickup');
+const receiptDestination = document.querySelector('#receipt-destination');
+const receiptDriver = document.querySelector('#receipt-driver');
+const receiptDistance = document.querySelector('#receipt-distance');
+const receiptFare = document.querySelector('#receipt-fare');
+const receiptRatingRow = document.querySelector('#receipt-rating-row');
+const receiptRating = document.querySelector('#receipt-rating');
+const receiptFeedbackRow = document.querySelector('#receipt-feedback-row');
+const receiptFeedback = document.querySelector('#receipt-feedback');
+const receiptPrintButton = document.querySelector('#receipt-print-button');
+const receiptCloseButton = document.querySelector('#receipt-close-button');
+const activeRideEmpty = document.querySelector('#active-ride-empty');
+const activeRideSummary = document.querySelector('#active-ride-summary');
+const activeRideDetails = document.querySelector('#active-ride-details');
+const activeRideStatus = document.querySelector('#active-ride-status');
+const activeRideId = document.querySelector('#active-ride-id');
+const activeRideFare = document.querySelector('#active-ride-fare');
+const activeRidePickup = document.querySelector('#active-ride-pickup');
+const activeRideDropoff = document.querySelector('#active-ride-dropoff');
+const activeRideSteps = document.querySelectorAll('[data-active-ride-step]');
 const driverMessage = document.querySelector('#driver-message');
 const refreshAvailableButton = document.querySelector('#refresh-available-button');
 const availableRidesLoading = document.querySelector('#available-rides-loading');
@@ -59,6 +103,24 @@ let reverseGeocodeRequestId = 0;
 let routePolyline;
 let routeRequestController;
 let routeRequestId = 0;
+let activeRidePollingTimer;
+let availableRidePollingTimer;
+let completedRideTimeout;
+let trackedActiveRideId;
+let ridesRequestInFlight = false;
+let ridesRequestGeneration = 0;
+let passengerRideStatusSnapshot;
+let availableRideIdSnapshot;
+let availableRideIdsSeen;
+let availableRidesRequestInFlight = false;
+let availableRidesRequestGeneration = 0;
+let availableRidesRefreshRequested = false;
+let driverAcceptanceCount = 0;
+let driverAcceptanceGeneration = 0;
+let driverAcceptanceSessionGeneration = 0;
+let adminAnalyticsRequestGeneration = 0;
+let activeInterfaceRole = null;
+const notificationTimeouts = new Map();
 
 function formatCoordinates(latLng) {
   return `${latLng.lat.toFixed(5)}, ${latLng.lng.toFixed(5)}`;
@@ -707,6 +769,32 @@ function setPageMessage(message, type = 'info') {
   pageMessage.className = `alert alert-${type}`;
 }
 
+function applyTheme(theme) {
+  const selectedTheme = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-bs-theme', selectedTheme);
+  themeMoonIcon.hidden = selectedTheme === 'dark';
+  themeSunIcon.hidden = selectedTheme !== 'dark';
+  themeToggleButton.setAttribute(
+    'aria-label',
+    selectedTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'
+  );
+  themeToggleButton.setAttribute('aria-pressed', String(selectedTheme === 'dark'));
+}
+
+function initializeTheme() {
+  const savedTheme = window.localStorage.getItem(themeStorageKey);
+  const selectedTheme = savedTheme === 'dark' ? 'dark' : 'light';
+  applyTheme(selectedTheme);
+  window.localStorage.setItem(themeStorageKey, selectedTheme);
+}
+
+function toggleTheme() {
+  const currentTheme = document.documentElement.getAttribute('data-bs-theme');
+  const selectedTheme = currentTheme === 'dark' ? 'light' : 'dark';
+  applyTheme(selectedTheme);
+  window.localStorage.setItem(themeStorageKey, selectedTheme);
+}
+
 function setDashboardMessage(message, type = 'info') {
   dashboardMessage.textContent = message;
   dashboardMessage.className = `alert alert-${type}`;
@@ -715,6 +803,31 @@ function setDashboardMessage(message, type = 'info') {
 function setDriverMessage(message, type = 'info') {
   driverMessage.textContent = message;
   driverMessage.className = `alert alert-${type}`;
+}
+
+function setAdminMessage(message, type = 'info') {
+  adminMessage.textContent = message;
+  adminMessage.className = `alert alert-${type}`;
+}
+
+function showRideNotification(message) {
+  const notification = document.createElement('div');
+  notification.className = 'alert alert-primary shadow-sm mb-0';
+  notification.setAttribute('role', 'status');
+  notification.textContent = message;
+  rideNotifications.append(notification);
+
+  const timeout = window.setTimeout(() => {
+    notification.remove();
+    notificationTimeouts.delete(notification);
+  }, 6000);
+  notificationTimeouts.set(notification, timeout);
+}
+
+function clearRideNotifications() {
+  notificationTimeouts.forEach((timeout) => window.clearTimeout(timeout));
+  notificationTimeouts.clear();
+  rideNotifications.replaceChildren();
 }
 
 function setHealthState(state, message) {
@@ -751,12 +864,37 @@ async function readResponse(response) {
   return body;
 }
 
+function resetRideNotificationState() {
+  stopActiveRidePolling();
+  stopAvailableRidePolling();
+  window.clearTimeout(completedRideTimeout);
+  completedRideTimeout = undefined;
+  trackedActiveRideId = undefined;
+  ridesRequestGeneration += 1;
+  ridesRequestInFlight = false;
+  availableRidesRequestGeneration += 1;
+  availableRidesRequestInFlight = false;
+  availableRidesRefreshRequested = false;
+  driverAcceptanceGeneration += 1;
+  driverAcceptanceSessionGeneration += 1;
+  driverAcceptanceCount = 0;
+  passengerRideStatusSnapshot = undefined;
+  availableRideIdSnapshot = undefined;
+  availableRideIdsSeen = undefined;
+  clearRideNotifications();
+}
+
 function clearSession() {
+  resetRideNotificationState();
+  activeInterfaceRole = null;
+  adminAnalyticsRequestGeneration += 1;
   accessToken = undefined;
   loggedInUser = undefined;
+  window.sessionStorage.removeItem(sessionStorageKey);
   resetLocationSelection();
   setInterfaceState(null);
   sessionUser.textContent = '';
+  activeRideSummary.classList.add('d-none');
   ridesList.replaceChildren();
   ridesEmpty.classList.add('d-none');
   ridesLoading.classList.add('d-none');
@@ -766,22 +904,85 @@ function clearSession() {
   assignedRidesList.replaceChildren();
   assignedRidesEmpty.classList.add('d-none');
   assignedRidesLoading.classList.add('d-none');
+  adminMessage.classList.add('d-none');
+  adminAnalyticsLoading.classList.add('d-none');
+  refreshAdminAnalyticsButton.disabled = false;
+  analyticsTotalPassengers.textContent = '0';
+  analyticsTotalDrivers.textContent = '0';
+  analyticsTotalRides.textContent = '0';
+  analyticsRequestedRides.textContent = '0';
+  analyticsAcceptedRides.textContent = '0';
+  analyticsInProgressRides.textContent = '0';
+  analyticsCompletedRides.textContent = '0';
+  analyticsCancelledRides.textContent = '0';
+  renderRecentRides([]);
 }
 
 function setInterfaceState(user) {
   const isAuthenticated = Boolean(user);
   const role = isAuthenticated ? user.role : null;
 
+  if (role !== activeInterfaceRole) {
+    resetRideNotificationState();
+    activeInterfaceRole = role;
+  }
+
   heroSection.classList.toggle('d-none', isAuthenticated);
   accessSection.classList.toggle('d-none', isAuthenticated);
   passengerDashboard.classList.toggle('d-none', role !== 'passenger');
   driverDashboard.classList.toggle('d-none', role !== 'driver');
+  adminDashboard.classList.toggle('d-none', role !== 'admin');
 
   sessionControls.classList.toggle('d-none', !isAuthenticated);
   sessionControls.classList.toggle('d-flex', isAuthenticated);
 
   if (role === 'passenger') {
     initializePassengerMap();
+  }
+}
+
+async function restoreSession() {
+  const savedSession = window.sessionStorage.getItem(sessionStorageKey);
+  if (!savedSession) {
+    return;
+  }
+
+  let session;
+  try {
+    session = JSON.parse(savedSession);
+  } catch {
+    clearSession();
+    setPageMessage('Your saved session could not be restored. Please log in again.', 'warning');
+    return;
+  }
+
+  if (
+    !session ||
+    typeof session.token !== 'string' ||
+    !session.token ||
+    !session.user ||
+    typeof session.user.name !== 'string' ||
+    !['passenger', 'driver', 'admin'].includes(session.user.role)
+  ) {
+    clearSession();
+    setPageMessage('Your saved session could not be restored. Please log in again.', 'warning');
+    return;
+  }
+
+  accessToken = session.token;
+  loggedInUser = {
+    name: session.user.name,
+    role: session.user.role
+  };
+  setInterfaceState(loggedInUser);
+  sessionUser.textContent = loggedInUser.name;
+
+  if (loggedInUser.role === 'passenger') {
+    await loadRides();
+  } else if (loggedInUser.role === 'driver') {
+    await Promise.all([loadAvailableRides(), loadAssignedRides()]);
+  } else {
+    await loadAdminAnalytics();
   }
 }
 
@@ -818,6 +1019,7 @@ async function protectedRequest(url, options = {}) {
 function createRideCard(ride) {
   const card = document.createElement('article');
   card.className = 'ride-card';
+  card.dataset.rideId = String(ride.id);
 
   const header = document.createElement('div');
   header.className = 'd-flex justify-content-between align-items-start gap-3 mb-3';
@@ -852,6 +1054,35 @@ function createRideCard(ride) {
 
   card.append(header, route, details);
 
+  const hasAssignedDriver = ride.driver_id !== null && ride.driver_id !== undefined;
+  if (hasAssignedDriver) {
+    const driverDetails = document.createElement('div');
+    driverDetails.className = 'ride-meta d-flex flex-wrap gap-3 mb-3';
+
+    const driverName = document.createElement('span');
+    driverName.textContent = `Driver: ${ride.driver_name || 'Not available'}`;
+    driverDetails.append(driverName);
+
+    const ratingCount = Number(ride.driver_rating_count);
+    const averageRating = Number(ride.driver_average_rating);
+    const hasAverageRating =
+      ride.driver_average_rating !== null &&
+      ride.driver_average_rating !== undefined &&
+      Number.isFinite(averageRating);
+    const driverRating = document.createElement('span');
+    if (ratingCount === 0) {
+      driverRating.textContent = 'Driver rating: No ratings yet';
+    } else if (Number.isFinite(ratingCount) && hasAverageRating) {
+      const countLabel = ratingCount === 1 ? 'rating' : 'ratings';
+      driverRating.textContent =
+        `Driver rating: ${averageRating.toFixed(1)}/5 (${ratingCount} ${countLabel})`;
+    } else {
+      driverRating.textContent = 'Driver rating: Not available';
+    }
+    driverDetails.append(driverRating);
+    card.append(driverDetails);
+  }
+
   if (ride.status === 'requested') {
     const cancelButton = document.createElement('button');
     cancelButton.className = 'btn btn-outline-danger btn-sm';
@@ -861,7 +1092,242 @@ function createRideCard(ride) {
     card.append(cancelButton);
   }
 
+  if (ride.status === 'completed') {
+    if (ride.passenger_rating !== null && ride.passenger_rating !== undefined) {
+      card.append(createSubmittedRating(ride));
+    } else if (hasAssignedDriver) {
+      card.append(createRideRatingForm(ride));
+    }
+
+    const receiptButton = document.createElement('button');
+    receiptButton.className = 'btn btn-outline-primary btn-sm mt-3';
+    receiptButton.type = 'button';
+    receiptButton.textContent = 'View Receipt';
+    receiptButton.addEventListener('click', () => openRideReceipt(ride));
+    card.append(receiptButton);
+  }
+
   return card;
+}
+
+function getReceiptValue(value, fallback = 'Not available') {
+  if (value === null || value === undefined) {
+    return fallback;
+  }
+
+  const text = String(value).trim();
+  return text || fallback;
+}
+
+function formatReceiptBookingDate(value) {
+  const bookingDate = getReceiptValue(value);
+  if (bookingDate === 'Not available') {
+    return bookingDate;
+  }
+
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? bookingDate : date.toLocaleString();
+}
+
+function openRideReceipt(ride) {
+  if (!ride || ride.status !== 'completed') {
+    return;
+  }
+
+  receiptRideId.textContent = `#${getReceiptValue(ride.id)}`;
+  receiptBookingDate.textContent = formatReceiptBookingDate(ride.requested_at);
+  receiptPickup.textContent = getReceiptValue(ride.pickup_location);
+  receiptDestination.textContent = getReceiptValue(ride.dropoff_location);
+  receiptDriver.textContent = getReceiptValue(ride.driver_name, 'Not assigned');
+
+  const distance = getReceiptValue(ride.estimated_distance_km);
+  receiptDistance.textContent = distance === 'Not available' ? distance : `${distance} km`;
+
+  const fare = getReceiptValue(ride.fare);
+  receiptFare.textContent = fare === 'Not available' ? fare : `₹${fare}`;
+
+  const hasRating = getReceiptValue(ride.passenger_rating, '') !== '';
+  receiptRatingRow.classList.toggle('d-none', !hasRating);
+  receiptRating.textContent = hasRating
+    ? `${getReceiptValue(ride.passenger_rating)}/5`
+    : '';
+
+  const feedback = getReceiptValue(ride.passenger_feedback, '');
+  receiptFeedbackRow.classList.toggle('d-none', !feedback);
+  receiptFeedback.textContent = feedback;
+
+  if (!receiptDialog.open) {
+    receiptDialog.showModal();
+  }
+}
+
+function createSubmittedRating(ride) {
+  const rating = Number(ride.passenger_rating);
+  const summary = document.createElement('div');
+  summary.className = 'border rounded p-3 mt-3';
+
+  const title = document.createElement('p');
+  title.className = 'small text-secondary mb-1';
+  title.textContent = 'Your rating';
+
+  const stars = document.createElement('p');
+  stars.className = 'text-warning mb-1';
+  stars.setAttribute('aria-label', `${rating} out of 5 stars`);
+  stars.textContent = `${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} ${rating}/5`;
+  summary.append(title, stars);
+
+  if (ride.passenger_feedback) {
+    const feedback = document.createElement('p');
+    feedback.className = 'mb-0';
+    feedback.textContent = `Your feedback: ${ride.passenger_feedback}`;
+    summary.append(feedback);
+  }
+
+  return summary;
+}
+
+function createRideRatingForm(ride) {
+  const form = document.createElement('form');
+  form.className = 'ride-rating-form border rounded p-3 mt-3';
+
+  const title = document.createElement('h4');
+  title.className = 'h6 mb-2';
+  title.textContent = 'Rate your driver';
+
+  const starGroup = document.createElement('div');
+  starGroup.className = 'd-flex align-items-center gap-1 mb-2';
+  starGroup.setAttribute('role', 'group');
+  starGroup.setAttribute('aria-label', 'Select a rating from 1 to 5 stars');
+
+  const ratingLabel = document.createElement('p');
+  ratingLabel.className = 'small text-secondary mb-3';
+  ratingLabel.setAttribute('aria-live', 'polite');
+  ratingLabel.textContent = 'Choose a rating from 1 to 5 stars.';
+
+  const feedbackLabel = document.createElement('label');
+  feedbackLabel.className = 'form-label small';
+  feedbackLabel.htmlFor = `ride-rating-feedback-${ride.id}`;
+  feedbackLabel.textContent = 'Feedback (optional)';
+
+  const feedbackInput = document.createElement('textarea');
+  feedbackInput.className = 'form-control mb-3';
+  feedbackInput.id = feedbackLabel.htmlFor;
+  feedbackInput.name = 'feedback';
+  feedbackInput.rows = 3;
+
+  const submitButton = document.createElement('button');
+  submitButton.className = 'btn btn-primary btn-sm';
+  submitButton.type = 'submit';
+  submitButton.disabled = true;
+  submitButton.textContent = 'Submit Rating';
+
+  let selectedRating = 0;
+  let isSubmitting = false;
+  const starButtons = [];
+
+  function updateStarSelection() {
+    starButtons.forEach((starButton) => {
+      const starValue = Number(starButton.dataset.rating);
+      const isSelected = starValue <= selectedRating;
+      starButton.classList.toggle('btn-warning', isSelected);
+      starButton.classList.toggle('btn-outline-warning', !isSelected);
+      starButton.setAttribute(
+        'aria-pressed',
+        String(starValue === selectedRating)
+      );
+    });
+    ratingLabel.textContent = selectedRating > 0
+      ? `Selected rating: ${selectedRating} out of 5`
+      : 'Choose a rating from 1 to 5 stars.';
+    submitButton.disabled = selectedRating === 0 || isSubmitting;
+  }
+
+  for (let starValue = 1; starValue <= 5; starValue += 1) {
+    const starButton = document.createElement('button');
+    starButton.className = 'btn btn-sm btn-outline-warning px-2 py-0';
+    starButton.type = 'button';
+    starButton.textContent = '★';
+    starButton.setAttribute('aria-label', `${starValue} out of 5 stars`);
+    starButton.setAttribute('aria-pressed', 'false');
+    starButton.dataset.rating = String(starValue);
+    starButton.addEventListener('click', () => {
+      if (!isSubmitting) {
+        selectedRating = starValue;
+        updateStarSelection();
+      }
+    });
+    starButtons.push(starButton);
+    starGroup.append(starButton);
+  }
+
+  form.append(
+    title,
+    starGroup,
+    ratingLabel,
+    feedbackLabel,
+    feedbackInput,
+    submitButton
+  );
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (selectedRating === 0 || isSubmitting) {
+      return;
+    }
+
+    isSubmitting = true;
+    updateStarSelection();
+    starButtons.forEach((starButton) => {
+      starButton.disabled = true;
+    });
+    feedbackInput.disabled = true;
+    submitButton.textContent = 'Submitting...';
+    setDashboardMessage('Submitting your rating...', 'info');
+
+    const feedback = feedbackInput.value.trim();
+    const payload = { rating: selectedRating };
+    if (feedback) {
+      payload.feedback = feedback;
+    }
+
+    try {
+      const body = await protectedRequest(
+        `/api/rides/${encodeURIComponent(ride.id)}/rating`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        }
+      );
+      ride.passenger_rating = body.data.rating;
+      ride.passenger_feedback = body.data.feedback;
+      const ratedRide = { ...ride };
+      const currentCard = Array.from(ridesList.children).find(
+        (rideCard) => rideCard.dataset.rideId === String(ride.id)
+      );
+      if (currentCard) {
+        const ratingForm = currentCard.querySelector('.ride-rating-form');
+        if (ratingForm) {
+          ratingForm.replaceWith(createSubmittedRating(ratedRide));
+        }
+      }
+      setDashboardMessage(body.message || 'Your rating was submitted.', 'success');
+    } catch (error) {
+      if (error.status !== 401) {
+        setDashboardMessage(error.message, 'danger');
+      }
+    } finally {
+      if (form.isConnected) {
+        isSubmitting = false;
+        starButtons.forEach((starButton) => {
+          starButton.disabled = false;
+        });
+        feedbackInput.disabled = false;
+        submitButton.textContent = 'Submit Rating';
+        updateStarSelection();
+      }
+    }
+  });
+
+  return form;
 }
 
 function renderRides(rides) {
@@ -871,6 +1337,175 @@ function renderRides(rides) {
   rides.forEach((ride) => {
     ridesList.append(createRideCard(ride));
   });
+
+  renderActiveRide(rides);
+}
+
+function stopActiveRidePolling() {
+  window.clearTimeout(activeRidePollingTimer);
+  activeRidePollingTimer = undefined;
+}
+
+function stopAvailableRidePolling() {
+  window.clearTimeout(availableRidePollingTimer);
+  availableRidePollingTimer = undefined;
+}
+
+function scheduleActiveRidePolling() {
+  if (
+    activeRidePollingTimer ||
+    completedRideTimeout ||
+    !accessToken ||
+    !loggedInUser ||
+    loggedInUser.role !== 'passenger' ||
+    trackedActiveRideId === undefined
+  ) {
+    return;
+  }
+
+  activeRidePollingTimer = window.setTimeout(() => {
+    activeRidePollingTimer = undefined;
+    loadRides(true);
+  }, 5000);
+}
+
+function scheduleAvailableRidePolling() {
+  if (
+    availableRidePollingTimer ||
+    !accessToken ||
+    !loggedInUser ||
+    loggedInUser.role !== 'driver'
+  ) {
+    return;
+  }
+
+  availableRidePollingTimer = window.setTimeout(() => {
+    availableRidePollingTimer = undefined;
+    if (driverAcceptanceCount > 0) {
+      scheduleAvailableRidePolling();
+      return;
+    }
+    loadAvailableRides(true);
+  }, 5000);
+}
+
+function updatePassengerRideStatusSnapshot(rides) {
+  const nextSnapshot = new Map();
+  const statusMessages = {
+    accepted: 'Driver accepted your ride.',
+    in_progress: 'Your ride has started.',
+    completed: 'Your ride has been completed.'
+  };
+
+  rides.forEach((ride) => {
+    const rideId = String(ride.id);
+    const previousStatus = passengerRideStatusSnapshot
+      ? passengerRideStatusSnapshot.get(rideId)
+      : undefined;
+    const message = statusMessages[ride.status];
+
+    if (previousStatus !== undefined && previousStatus !== ride.status && message) {
+      showRideNotification(`${message} Ride #${ride.id}.`);
+    }
+
+    nextSnapshot.set(rideId, ride.status);
+  });
+
+  passengerRideStatusSnapshot = nextSnapshot;
+}
+
+function renderActiveRide(rides) {
+  const activeStatuses = ['requested', 'accepted', 'in_progress'];
+  const trackedRide = trackedActiveRideId === undefined
+    ? undefined
+    : rides.find((ride) => String(ride.id) === String(trackedActiveRideId));
+  const completedRide = trackedRide && trackedRide.status === 'completed'
+    ? trackedRide
+    : undefined;
+  const activeRide = completedRide ||
+    rides.find((ride) => activeStatuses.includes(ride.status));
+
+  if (!activeRide) {
+    stopActiveRidePolling();
+    window.clearTimeout(completedRideTimeout);
+    completedRideTimeout = undefined;
+    trackedActiveRideId = undefined;
+    activeRideSummary.classList.remove('d-none');
+    activeRideDetails.classList.add('d-none');
+    activeRideStatus.classList.add('d-none');
+    activeRideEmpty.classList.remove('d-none');
+    activeRideEmpty.textContent =
+      'No active rides right now. Completed and cancelled rides remain in your history.';
+    return;
+  }
+
+  stopActiveRidePolling();
+  if (!completedRide) {
+    trackedActiveRideId = activeRide.id;
+  }
+
+  const statusLabels = {
+    requested: 'Ride Requested',
+    accepted: 'Driver Accepted',
+    in_progress: 'Ride In Progress',
+    completed: 'Ride Completed'
+  };
+  const statusIndex = ['requested', 'accepted', 'in_progress', 'completed']
+    .indexOf(activeRide.status);
+
+  activeRideSummary.classList.remove('d-none');
+  activeRideEmpty.classList.add('d-none');
+  activeRideDetails.classList.remove('d-none');
+  activeRideStatus.classList.remove('d-none');
+  activeRideStatus.textContent = statusLabels[activeRide.status];
+  activeRideId.textContent = `Ride #${activeRide.id}`;
+  activeRideFare.textContent = `${activeRide.fare}`;
+  activeRidePickup.textContent = activeRide.pickup_location;
+  activeRideDropoff.textContent = activeRide.dropoff_location;
+
+  activeRideSteps.forEach((step, index) => {
+    step.classList.remove(
+      'border-success',
+      'bg-success-subtle',
+      'text-success',
+      'text-secondary',
+      'border-primary',
+      'bg-primary-subtle',
+      'text-primary',
+      'fw-semibold'
+    );
+
+    if (index < statusIndex) {
+      step.classList.add('border-success', 'bg-success-subtle', 'text-success');
+    } else if (index === statusIndex) {
+      step.classList.add(
+        'border-primary',
+        'bg-primary-subtle',
+        'text-primary',
+        'fw-semibold'
+      );
+      step.setAttribute('aria-current', 'step');
+    } else {
+      step.classList.add('text-secondary');
+    }
+
+    if (index !== statusIndex) {
+      step.removeAttribute('aria-current');
+    }
+  });
+
+  if (completedRide && !completedRideTimeout) {
+    completedRideTimeout = window.setTimeout(() => {
+      activeRideSummary.classList.add('d-none');
+      activeRideDetails.classList.add('d-none');
+      activeRideStatus.classList.add('d-none');
+      activeRideEmpty.classList.remove('d-none');
+      activeRideEmpty.textContent =
+        'No active rides right now. Completed and cancelled rides remain in your history.';
+      trackedActiveRideId = undefined;
+      completedRideTimeout = undefined;
+    }, 3000);
+  }
 }
 
 function createAvailableRideCard(ride) {
@@ -924,24 +1559,100 @@ function renderAvailableRides(rides) {
   });
 }
 
-async function loadAvailableRides() {
+async function loadAvailableRides(isPolling = false) {
   if (!accessToken || !loggedInUser || loggedInUser.role !== 'driver') {
+    stopAvailableRidePolling();
     return;
   }
 
-  availableRidesLoading.classList.remove('d-none');
-  availableRidesEmpty.classList.add('d-none');
-  availableRidesList.replaceChildren();
+  if (driverAcceptanceCount > 0) {
+    if (!isPolling) {
+      availableRidesRefreshRequested = true;
+    }
+    return;
+  }
+
+  if (availableRidesRequestInFlight) {
+    if (!isPolling) {
+      availableRidesRefreshRequested = true;
+    }
+    return;
+  }
+
+  availableRidesRefreshRequested = false;
+  availableRidesRequestInFlight = true;
+  const requestGeneration = ++availableRidesRequestGeneration;
+  const requestToken = accessToken;
+  const acceptanceGeneration = driverAcceptanceGeneration;
+
+  if (!isPolling) {
+    availableRidesLoading.classList.remove('d-none');
+    availableRidesEmpty.classList.add('d-none');
+    availableRidesList.replaceChildren();
+  }
 
   try {
     const body = await protectedRequest('/api/rides/available');
-    renderAvailableRides(Array.isArray(body.data) ? body.data : []);
+    if (
+      requestGeneration !== availableRidesRequestGeneration ||
+      requestToken !== accessToken ||
+      acceptanceGeneration !== driverAcceptanceGeneration ||
+      driverAcceptanceCount > 0
+    ) {
+      return;
+    }
+
+    const rides = Array.isArray(body.data) ? body.data : [];
+    const currentRideIds = new Set(rides.map((ride) => String(ride.id)));
+    let rideIdsChanged = availableRideIdSnapshot === undefined;
+
+    if (availableRideIdSnapshot !== undefined) {
+      rides.forEach((ride) => {
+        const rideId = String(ride.id);
+        if (!availableRideIdSnapshot.has(rideId)) {
+          rideIdsChanged = true;
+          if (!availableRideIdsSeen.has(rideId)) {
+            availableRideIdsSeen.add(rideId);
+            showRideNotification(`New ride request: Ride #${ride.id}.`);
+          }
+        }
+      });
+
+      availableRideIdSnapshot.forEach((rideId) => {
+        if (!currentRideIds.has(rideId)) {
+          rideIdsChanged = true;
+        }
+      });
+    } else {
+      availableRideIdsSeen = new Set(currentRideIds);
+    }
+
+    availableRideIdSnapshot = currentRideIds;
+    if (!isPolling || rideIdsChanged) {
+      renderAvailableRides(rides);
+    }
   } catch (error) {
-    if (error.status !== 401) {
+    if (
+      error.status !== 401 &&
+      !isPolling &&
+      requestGeneration === availableRidesRequestGeneration
+    ) {
       setDriverMessage(error.message, 'danger');
     }
   } finally {
-    availableRidesLoading.classList.add('d-none');
+    if (requestGeneration === availableRidesRequestGeneration) {
+      availableRidesRequestInFlight = false;
+      if (!isPolling) {
+        availableRidesLoading.classList.add('d-none');
+      }
+
+      if (availableRidesRefreshRequested && driverAcceptanceCount === 0) {
+        availableRidesRefreshRequested = false;
+        loadAvailableRides();
+      } else {
+        scheduleAvailableRidePolling();
+      }
+    }
   }
 }
 
@@ -1020,7 +1731,121 @@ async function loadAssignedRides() {
   }
 }
 
+function renderRecentRides(rides) {
+  adminRecentRides.replaceChildren();
+
+  if (rides.length === 0) {
+    const row = document.createElement('tr');
+    const cell = document.createElement('td');
+    cell.className = 'text-center text-secondary py-4';
+    cell.colSpan = 8;
+    cell.textContent = 'No recent rides found.';
+    row.append(cell);
+    adminRecentRides.append(row);
+    return;
+  }
+
+  rides.forEach((ride) => {
+    const row = document.createElement('tr');
+    const rideId = ride.id === undefined || ride.id === null
+      ? 'Not available'
+      : `#${ride.id}`;
+    const fare = ride.fare === undefined || ride.fare === null
+      ? 'Not available'
+      : `₹${ride.fare}`;
+    const values = [
+      rideId,
+      ride.passenger_name || 'Not available',
+      ride.driver_name || 'Not assigned',
+      ride.pickup_location || 'Not available',
+      ride.dropoff_location || 'Not available',
+      fare,
+      ride.status || 'Not available',
+      ride.requested_at || 'Not available'
+    ];
+
+    values.forEach((value) => {
+      const cell = document.createElement('td');
+      cell.textContent = String(value);
+      row.append(cell);
+    });
+    adminRecentRides.append(row);
+  });
+}
+
+function renderAdminAnalytics(data) {
+  if (
+    !data ||
+    !data.totals ||
+    !data.rideStatusCounts ||
+    !Array.isArray(data.recentRides)
+  ) {
+    throw new Error('The analytics response could not be displayed.');
+  }
+
+  const counts = [
+    data.totals.passengers,
+    data.totals.drivers,
+    data.totals.rides,
+    data.rideStatusCounts.requested,
+    data.rideStatusCounts.accepted,
+    data.rideStatusCounts.in_progress,
+    data.rideStatusCounts.completed,
+    data.rideStatusCounts.cancelled
+  ];
+  if (!counts.every((count) => typeof count === 'number' && Number.isFinite(count))) {
+    throw new Error('The analytics response could not be displayed.');
+  }
+
+  analyticsTotalPassengers.textContent = String(data.totals.passengers);
+  analyticsTotalDrivers.textContent = String(data.totals.drivers);
+  analyticsTotalRides.textContent = String(data.totals.rides);
+  analyticsRequestedRides.textContent = String(data.rideStatusCounts.requested);
+  analyticsAcceptedRides.textContent = String(data.rideStatusCounts.accepted);
+  analyticsInProgressRides.textContent = String(data.rideStatusCounts.in_progress);
+  analyticsCompletedRides.textContent = String(data.rideStatusCounts.completed);
+  analyticsCancelledRides.textContent = String(data.rideStatusCounts.cancelled);
+  renderRecentRides(data.recentRides);
+}
+
+async function loadAdminAnalytics() {
+  if (!accessToken || !loggedInUser || loggedInUser.role !== 'admin') {
+    return;
+  }
+
+  const requestGeneration = ++adminAnalyticsRequestGeneration;
+  const requestToken = accessToken;
+  refreshAdminAnalyticsButton.disabled = true;
+  adminAnalyticsLoading.classList.remove('d-none');
+  adminMessage.classList.add('d-none');
+
+  try {
+    const body = await protectedRequest('/api/admin/analytics');
+    if (
+      requestGeneration !== adminAnalyticsRequestGeneration ||
+      requestToken !== accessToken ||
+      !loggedInUser ||
+      loggedInUser.role !== 'admin'
+    ) {
+      return;
+    }
+    renderAdminAnalytics(body.data);
+  } catch (error) {
+    if (error.status !== 401 && requestGeneration === adminAnalyticsRequestGeneration) {
+      setAdminMessage(error.message, 'danger');
+    }
+  } finally {
+    if (requestGeneration === adminAnalyticsRequestGeneration) {
+      adminAnalyticsLoading.classList.add('d-none');
+      refreshAdminAnalyticsButton.disabled = false;
+    }
+  }
+}
+
 async function acceptRide(rideId, button) {
+  const acceptanceSessionGeneration = driverAcceptanceSessionGeneration;
+  driverAcceptanceCount += 1;
+  driverAcceptanceGeneration += 1;
   button.disabled = true;
   button.textContent = 'Accepting...';
 
@@ -1029,15 +1854,32 @@ async function acceptRide(rideId, button) {
       method: 'PATCH'
     });
     setDriverMessage('Ride accepted successfully.', 'success');
-    await Promise.all([loadAvailableRides(), loadAssignedRides()]);
+    availableRidesRefreshRequested = true;
   } catch (error) {
     if (error.status === 409) {
-      setDriverMessage('This ride is no longer available. Refreshing the list.', 'warning');
-      await Promise.all([loadAvailableRides(), loadAssignedRides()]);
+      if (error.message === 'Driver is unavailable') {
+        setDriverMessage(
+          'You already have an active ride. Complete your current ride before accepting another one.',
+          'warning'
+        );
+      } else {
+        setDriverMessage('This ride is no longer available. Refreshing the list.', 'warning');
+      }
+
+      availableRidesRefreshRequested = true;
     } else if (error.status !== 401) {
       setDriverMessage(error.message, 'danger');
       button.disabled = false;
       button.textContent = 'Accept ride';
+    }
+  } finally {
+    if (acceptanceSessionGeneration === driverAcceptanceSessionGeneration) {
+      driverAcceptanceCount = Math.max(0, driverAcceptanceCount - 1);
+      if (driverAcceptanceCount === 0 && availableRidesRefreshRequested) {
+        availableRidesRefreshRequested = false;
+        await Promise.all([loadAvailableRides(), loadAssignedRides()]);
+      }
+      scheduleAvailableRidePolling();
     }
   }
 }
@@ -1054,7 +1896,14 @@ async function transitionRide(rideId, action, button) {
       action === 'start' ? 'Ride started successfully.' : 'Ride completed successfully.',
       'success'
     );
+    const scrollPosition = window.scrollY;
+
     await Promise.all([loadAvailableRides(), loadAssignedRides()]);
+
+    window.scrollTo({
+      top: scrollPosition,
+      behavior: 'instant'
+    });
   } catch (error) {
     if (error.status === 409) {
       setDriverMessage('This ride has changed state. Refreshing your rides.', 'warning');
@@ -1068,24 +1917,59 @@ async function transitionRide(rideId, action, button) {
 }
 
 
-async function loadRides() {
+async function loadRides(isPolling = false) {
   if (!accessToken || !loggedInUser || loggedInUser.role !== 'passenger') {
+    stopActiveRidePolling();
     return;
   }
 
-  ridesLoading.classList.remove('d-none');
-  ridesEmpty.classList.add('d-none');
-  ridesList.replaceChildren();
+  if (ridesRequestInFlight) {
+    return;
+  }
+
+  ridesRequestInFlight = true;
+  const requestGeneration = ++ridesRequestGeneration;
+  const requestToken = accessToken;
+  stopActiveRidePolling();
+  if (!isPolling) {
+    ridesLoading.classList.remove('d-none');
+    ridesEmpty.classList.add('d-none');
+    ridesList.replaceChildren();
+  }
+  activeRideSummary.classList.remove('d-none');
+  if (trackedActiveRideId === undefined) {
+    activeRideDetails.classList.add('d-none');
+    activeRideStatus.classList.add('d-none');
+    activeRideEmpty.classList.remove('d-none');
+    activeRideEmpty.textContent = 'Loading active ride...';
+  }
 
   try {
     const body = await protectedRequest('/api/rides');
-    renderRides(Array.isArray(body.data) ? body.data : []);
+    if (requestGeneration !== ridesRequestGeneration || requestToken !== accessToken) {
+      return;
+    }
+    const rides = Array.isArray(body.data) ? body.data : [];
+    updatePassengerRideStatusSnapshot(rides);
+    renderRides(rides);
   } catch (error) {
+    if (requestGeneration !== ridesRequestGeneration || requestToken !== accessToken) {
+      return;
+    }
     if (error.status !== 401) {
+      activeRideEmpty.textContent = 'Unable to load active ride status.';
       setDashboardMessage(error.message, 'danger');
     }
   } finally {
-    ridesLoading.classList.add('d-none');
+    if (requestGeneration === ridesRequestGeneration) {
+      ridesRequestInFlight = false;
+      if (!isPolling) {
+        ridesLoading.classList.add('d-none');
+      }
+      if (trackedActiveRideId !== undefined && !completedRideTimeout) {
+        scheduleActiveRidePolling();
+      }
+    }
   }
 }
 
@@ -1154,6 +2038,16 @@ async function handleLogin(event) {
 
     accessToken = body.token;
     loggedInUser = body.user;
+    window.sessionStorage.setItem(
+      sessionStorageKey,
+      JSON.stringify({
+        token: body.token,
+        user: {
+          name: body.user.name,
+          role: body.user.role
+        }
+      })
+    );
     setInterfaceState(body.user);
     showFormResult(
       'login-result',
@@ -1169,6 +2063,9 @@ async function handleLogin(event) {
     } else if (body.user.role === 'driver') {
       setPageMessage('Login successful. Your driver dashboard is ready.', 'success');
       await Promise.all([loadAvailableRides(), loadAssignedRides()]);
+    } else if (body.user.role === 'admin') {
+      setPageMessage('Login successful. Your admin dashboard is ready.', 'success');
+      await loadAdminAnalytics();
     } else {
       setPageMessage('This dashboard is currently available for passenger and driver accounts.', 'warning');
     }
@@ -1215,16 +2112,61 @@ async function handleRegistration(event) {
   }
 }
 
+async function handleDriverRegistration(event) {
+  event.preventDefault();
+  if (!driverRegisterForm.checkValidity()) {
+    driverRegisterForm.reportValidity();
+    return;
+  }
+
+  setFormLoading(driverRegisterForm, true);
+  setPageMessage('Creating your driver account...', 'info');
+
+  const formData = new FormData(driverRegisterForm);
+  try {
+    const response = await fetch('/api/auth/register-driver', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: formData.get('name'),
+        email: formData.get('email'),
+        password: formData.get('password'),
+        license_number: formData.get('license_number'),
+        vehicle_model: formData.get('vehicle_model'),
+        vehicle_number: formData.get('vehicle_number')
+      })
+    });
+    const body = await readResponse(response);
+
+    showFormResult(
+      'driver-register-result',
+      body.message || 'Driver registration successful.'
+    );
+    setPageMessage('Driver account created. You can now log in.', 'success');
+    driverRegisterForm.reset();
+  } catch (error) {
+    showFormResult('driver-register-result', error.message, 'danger');
+    setPageMessage(error.message, 'danger');
+  } finally {
+    setFormLoading(driverRegisterForm, false);
+  }
+}
+
 function handleLogout() {
   clearSession();
   setPageMessage('You have been logged out.', 'info');
 }
 
+themeToggleButton.addEventListener('click', toggleTheme);
+receiptPrintButton.addEventListener('click', () => window.print());
+receiptCloseButton.addEventListener('click', () => receiptDialog.close());
 healthButton.addEventListener('click', checkHealth);
 loginForm.addEventListener('submit', handleLogin);
 registerForm.addEventListener('submit', handleRegistration);
+driverRegisterForm.addEventListener('submit', handleDriverRegistration);
 logoutButton.addEventListener('click', handleLogout);
 refreshRidesButton.addEventListener('click', loadRides);
+refreshAdminAnalyticsButton.addEventListener('click', loadAdminAnalytics);
 refreshAvailableButton.addEventListener('click', () => {
   Promise.all([loadAvailableRides(), loadAssignedRides()]);
 });
@@ -1333,4 +2275,5 @@ bookingForm.addEventListener('submit', async (event) => {
   }
 });
 
+restoreSession();
 checkHealth();

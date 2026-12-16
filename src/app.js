@@ -6,6 +6,7 @@ const path = require('path');
 const authenticate = require('./middleware/auth');
 const authorize = require('./middleware/authorize');
 const authRouter = require('./routes/auth');
+const adminRouter = require('./routes/admin');
 const ridesRouter = require('./routes/rides');
 const usersRouter = require('./routes/users');
 
@@ -36,6 +37,7 @@ app.get('/api/health', (_request, response) => {
 });
 
 app.use('/api/auth', authRouter);
+app.use('/api/admin', authenticate, authorize('admin'), adminRouter);
 app.use('/api/rides', authenticate, ridesRouter);
 app.use('/api/users', authenticate, authorize('admin'), usersRouter);
 
