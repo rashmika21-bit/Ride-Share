@@ -75,7 +75,10 @@ function getPool() {
       connectionLimit: Number(connectionLimit || 10),
       waitForConnections: true,
       queueLimit: 0,
-      dateStrings: true
+      dateStrings: true,
+      ...(process.env.DB_SSL === 'true'
+        ? { ssl: { minVersion: 'TLSv1.2' } }
+        : {})
     });
     poolMode = isTestMode ? 'test' : 'normal';
   }
